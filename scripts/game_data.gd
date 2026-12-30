@@ -236,7 +236,7 @@ const STAGES := [
 		"silver_time": 41.5,
 		"bronze_time": 47.5,
 		"rival_names": ["Nordwind", "Beerenglanz", "Wollpfote"],
-		"rival_times": [37.8, 42.0, 48.0],
+		"rival_times": [37.0, 41.5, 47.5],
 		"reward_finish": 55,
 		"reward_bronze": 25,
 		"reward_silver": 45,
@@ -255,10 +255,10 @@ const STAGES := [
 		"ice_slip": 0.2,
 		"segments": [
 			{"type": "straight", "len": 1600.0, "label": "Start-Gerade"},
-			{"type": "curve", "dir": 1, "sharp": 0.68, "len": 1500.0, "label": "Wald-Kurve rechts"},
+			{"type": "curve", "dir": 1, "sharp": 0.45, "severity": "mild", "len": 1400.0, "label": "Leichte Kurve rechts"},
 			{"type": "rhythm", "beats": 5, "len": 1600.0, "label": "Takt-Sprint!"},
 			{"type": "checkpoint", "len": 600.0, "label": "Wald-Rast"},
-			{"type": "curve", "dir": -1, "sharp": 0.78, "len": 1500.0, "label": "Hügel-Kurve links"},
+			{"type": "curve", "dir": -1, "sharp": 1.08, "severity": "hairpin", "len": 1550.0, "label": "Sehr scharfe Kehre!"},
 			{"type": "fork", "len": 1400.0, "label": "Weggabelung", "safe_label": "Fichtenweg (sicher)", "risk_label": "Bach-Eis (schnell)", "risk_skill": "ice_grip"},
 			{"type": "rhythm", "beats": 6, "len": 1700.0, "label": "Zielspurt-Takt!"},
 		],
@@ -274,7 +274,7 @@ const STAGES := [
 		"silver_time": 52.0,
 		"bronze_time": 59.5,
 		"rival_names": ["Eiskristall", "Beerenglanz", "Fuchsspur"],
-		"rival_times": [47.5, 52.5, 60.0],
+		"rival_times": [46.5, 52.0, 59.5],
 		"reward_finish": 75,
 		"reward_bronze": 35,
 		"reward_silver": 60,
@@ -293,13 +293,13 @@ const STAGES := [
 		"ice_slip": 1.0,
 		"segments": [
 			{"type": "straight", "len": 1500.0, "label": "Ufer-Start"},
-			{"type": "curve", "dir": -1, "sharp": 0.95, "ice": true, "len": 1650.0, "label": "Glatteis-Kurve links"},
+			{"type": "curve", "dir": -1, "sharp": 1.12, "severity": "hairpin", "ice": true, "len": 1650.0, "label": "Sehr scharfe Eis-Kehre!"},
 			{"type": "ice_dodge", "len": 1750.0, "label": "Eisschollen-Slalom!"},
 			{"type": "rhythm", "beats": 6, "len": 1700.0, "label": "Gleit-Rhythmus!"},
 			{"type": "fork", "len": 1500.0, "label": "Weggabelung", "safe_label": "Schilf-Rand (sicher)", "risk_label": "Spiegeleis (Turbo)", "risk_skill": "ice_grip"},
 			{"type": "checkpoint", "len": 600.0, "label": "See-Pavillon"},
-			{"type": "curve", "dir": 1, "sharp": 1.0, "ice": true, "len": 1700.0, "label": "Scharfe Eis-Kurve"},
-			{"type": "curve", "dir": -1, "sharp": 0.72, "ice": true, "len": 1400.0, "label": "Bucht-Bogen"},
+			{"type": "curve", "dir": 1, "sharp": 1.18, "severity": "hairpin", "ice": true, "len": 1700.0, "label": "Eis-Haarnadel rechts!"},
+			{"type": "curve", "dir": -1, "sharp": 0.46, "severity": "mild", "ice": true, "len": 1350.0, "label": "Leichter Bucht-Bogen"},
 			{"type": "rhythm", "beats": 6, "len": 1750.0, "label": "Eis-Finale!"},
 		],
 	},
@@ -314,7 +314,7 @@ const STAGES := [
 		"silver_time": 58.5,
 		"bronze_time": 67.0,
 		"rival_names": ["Sternenhimmel", "Aurora", "Nordwind"],
-		"rival_times": [53.5, 59.0, 67.5],
+		"rival_times": [52.5, 58.5, 67.0],
 		"reward_finish": 105,
 		"reward_bronze": 45,
 		"reward_silver": 75,
@@ -334,12 +334,12 @@ const STAGES := [
 		"segments": [
 			{"type": "straight", "len": 1450.0, "label": "Pass-Anstieg"},
 			{"type": "wind_hold", "len": 1750.0, "label": "Böen-Balance!"},
-			{"type": "curve", "dir": 1, "sharp": 0.90, "ice": true, "len": 1650.0, "label": "Klippen-Kurve rechts"},
+			{"type": "curve", "dir": 1, "sharp": 0.50, "severity": "mild", "ice": true, "len": 1450.0, "label": "Leichte Pass-Kurve"},
 			{"type": "rhythm", "beats": 6, "len": 1700.0, "label": "Bergauf-Takt!"},
 			{"type": "checkpoint", "len": 600.0, "label": "Pass-Hütte"},
 			{"type": "fork", "len": 1500.0, "label": "Weggabelung", "safe_label": "Fels-Schutz (sicher)", "risk_label": "Sturm-Kamm (Turbo)", "risk_skill": "storm_focus"},
 			{"type": "ice_dodge", "len": 1650.0, "label": "Eisschollen-Slalom!"},
-			{"type": "curve", "dir": -1, "sharp": 0.98, "ice": true, "len": 1750.0, "label": "Serpentine links"},
+			{"type": "curve", "dir": -1, "sharp": 1.22, "severity": "hairpin", "ice": true, "len": 1750.0, "label": "Sehr scharfe Serpentine!"},
 			{"type": "rhythm", "beats": 7, "len": 1850.0, "label": "Aurora-Zielspurt!"},
 		],
 	},
@@ -354,7 +354,7 @@ const STAGES := [
 		"silver_time": 67.0,
 		"bronze_time": 76.5,
 		"rival_names": ["Polarstern", "Aurora", "Silberpfote"],
-		"rival_times": [61.0, 67.5, 77.0],
+		"rival_times": [60.0, 67.0, 76.5],
 		"reward_finish": 150,
 		"reward_bronze": 65,
 		"reward_silver": 100,
@@ -373,14 +373,14 @@ const STAGES := [
 		"ice_slip": 0.95,
 		"segments": [
 			{"type": "straight", "len": 1400.0, "label": "Laternen-Start"},
-			{"type": "curve", "dir": -1, "sharp": 0.95, "ice": true, "len": 1650.0, "label": "Nebel-Kurve links"},
+			{"type": "curve", "dir": -1, "sharp": 0.48, "severity": "mild", "ice": true, "len": 1450.0, "label": "Leichte Nebel-Kurve"},
 			{"type": "lantern_tap", "len": 1850.0, "label": "Laternen-Leuchten!"},
 			{"type": "wind_hold", "len": 1750.0, "label": "Gipfel-Sturm-Balance!"},
 			{"type": "rhythm", "beats": 7, "len": 1800.0, "label": "Sternen-Rhythmus!"},
 			{"type": "checkpoint", "len": 600.0, "label": "Biwak-Feuer"},
 			{"type": "fork", "len": 1500.0, "label": "Weggabelung", "safe_label": "Lichter-Pfad (sicher)", "risk_label": "Gletscher-Ritt (Turbo)", "risk_skill": "night_sight"},
 			{"type": "ice_dodge", "len": 1650.0, "label": "Gletscher-Slalom!"},
-			{"type": "curve", "dir": 1, "sharp": 1.0, "ice": true, "len": 1750.0, "label": "Haarnadel-Kurve"},
+			{"type": "curve", "dir": 1, "sharp": 1.28, "severity": "hairpin", "ice": true, "len": 1750.0, "label": "Sehr scharfe Haarnadel!"},
 			{"type": "rhythm", "beats": 7, "len": 1900.0, "label": "Champion-Zielspurt!"},
 		],
 	},
@@ -434,6 +434,7 @@ var selected_scarf: String = "beere"
 var selected_musher: String = "beere"
 var muted: bool = false
 var music_enabled: bool = true
+var view_mode: String = "3d_chase" # "3d_chase", "3d_diorama", "2d"
 
 # Laufzeit-Auswahl
 var selected_stage_id: String = "tannenwald"
@@ -615,6 +616,20 @@ func get_team_avg_stat(stat_name: String) -> float:
 		s += float(get_dog_stat(id, stat_name))
 	return s / float(active_team.size())
 
+func get_team_sum_stat(stat_name: String) -> int:
+	var s: int = 0
+	for id in active_team:
+		s += get_dog_stat(id, stat_name)
+	return s
+
+func get_team_total_power() -> int:
+	return (
+		get_team_sum_stat("speed")
+		+ get_team_sum_stat("stamina")
+		+ get_team_sum_stat("corner")
+		+ get_team_sum_stat("cold")
+	)
+
 func get_team_avg_care(care_name: String) -> float:
 	if active_team.is_empty():
 		return 80.0
@@ -657,6 +672,21 @@ func get_next_bond_threshold(hearts: int) -> int:
 		3: return 110
 		4: return 180
 		_: return 180
+
+func get_view_mode_label(mode: String = "") -> String:
+	var m: String = view_mode if mode == "" else mode
+	match m:
+		"3d_chase": return "3D Verfolger"
+		"3d_diorama": return "3D Diorama"
+		_: return "2D Klassisch"
+
+func cycle_view_mode() -> String:
+	match view_mode:
+		"3d_chase": view_mode = "3d_diorama"
+		"3d_diorama": view_mode = "2d"
+		_: view_mode = "3d_chase"
+	save_game()
+	return view_mode
 
 func get_dog_speed_bond_bonus(id: String) -> float:
 	var hearts: int = get_bond_hearts(id)
@@ -798,18 +828,13 @@ func get_stage_total_distance(st: Dictionary) -> float:
 
 func record_race_result(stage_id: String, race_time: float, bonus_coins: int, perfect_curves: int, rhythm_hits: int) -> Dictionary:
 	var st := get_stage(stage_id)
-	var medal := 0
-	if race_time <= float(st["gold_time"]):
-		medal = 3
-	elif race_time <= float(st["silver_time"]):
-		medal = 2
-	elif race_time <= float(st["bronze_time"]):
-		medal = 1
-
-	var place := 1
+	var place: int = 1
 	for rt in st["rival_times"]:
 		if race_time > float(rt):
 			place += 1
+
+	# Medaille passt immer 1:1 zur Platzierung (1. = Gold, 2. = Silber, 3. = Bronze)
+	var medal: int = maxi(0, 4 - place)
 
 	var had_best := stage_best_times.has(stage_id)
 	var prev_best: float = float(stage_best_times.get(stage_id, 9999.0))
@@ -937,6 +962,7 @@ func save_game() -> void:
 		"selected_musher": selected_musher,
 		"muted": muted,
 		"music_enabled": music_enabled,
+		"view_mode": view_mode,
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f:
@@ -1063,5 +1089,7 @@ func load_game() -> bool:
 	selected_musher = str(d.get("selected_musher", "beere"))
 	muted = bool(d.get("muted", false))
 	music_enabled = bool(d.get("music_enabled", true))
+	var vm: String = str(d.get("view_mode", "3d_chase"))
+	view_mode = vm if (vm == "3d_chase" or vm == "3d_diorama" or vm == "2d") else "3d_chase"
 	_ensure_defaults()
 	return true

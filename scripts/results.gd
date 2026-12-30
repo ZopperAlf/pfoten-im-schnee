@@ -123,61 +123,51 @@ func _build_ui() -> void:
 		else:
 			row.add_child(UITheme.make_label("+Energie", 14, GameData.COL_SAGE))
 
-	# Buttons
-	var btn_h1 := HBoxContainer.new()
-	btn_h1.add_theme_constant_override("separation", 8)
-	v.add_child(btn_h1)
+	# Gesamtwerte des aktuellen Gespanns
+	var total_card := UITheme.make_card(Color("#EFEBE1"), 16, GameData.COL_SAGE_LIGHT, 2, 12, 8)
+	v.add_child(total_card)
+	var tot_v := VBoxContainer.new()
+	tot_v.add_theme_constant_override("separation", 6)
+	total_card.add_child(tot_v)
+	var power: int = GameData.get_team_total_power()
+	var bond_pct: int = int(round(GameData.get_team_avg_bond_speed_bonus() * 100.0))
+	tot_v.add_child(UITheme.make_label("Gesamtwerte des Gespanns: %d Pkt.  (Bindungs-Tempo +%d%%)" % [power, bond_pct], 13, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_CENTER, true))
+	var tot_row := HBoxContainer.new()
+	tot_row.add_theme_constant_override("separation", 6)
+	tot_v.add_child(tot_row)
+	var t_defs := [
+		["speed", "Tempo", GameData.COL_BERRY],
+		["stamina", "Ausdauer", GameData.COL_SAGE],
+		["corner", "Kurve", GameData.COL_GOLD],
+		["cold", "Kälte", Color("#6FA3AE")],
+	]
+	for td in t_defs:
+		var sk: String = str(td[0])
+		var sum_v: int = GameData.get_team_sum_stat(sk)
+		var avg_v: float = GameData.get_team_avg_stat(sk)
+		var col: Color = td[2]
+		var box := PanelContainer.new()
+		box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		box.add_theme_stylebox_override("panel", UITheme.make_box(Color("#FAF7F0"), 10, col, 1, 6, 4))
+		var bv := VBoxContainer.new()
+		bv.add_theme_constant_override("separation", 0)
+		box.add_child(bv)
+		bv.add_child(UITheme.make_label(str(td[1]), 11, col, HORIZONTAL_ALIGNMENT_CENTER))
+		bv.add_child(UITheme.make_label("%d  (Ø%.1f)" % [sum_v, avg_v], 12, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_CENTER))
+		tot_row.add_child(box)
 
+	# Fester Ablauf: Nach der Übersicht geht es immer zurück zur Hunde-Pflege!
 	var care_btn := Button.new()
-	care_btn.text = "Hunde pflegen"
+	care_btn.text = "Weiter zur Hunde-Pflege"
 	care_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	care_btn.custom_minimum_size = Vector2(0, 52)
-	UITheme.style_button(care_btn, GameData.COL_BERRY, Color("#FFFDF8"), 15, 16)
+	care_btn.custom_minimum_size = Vector2(0, 56)
+	UITheme.style_button(care_btn, GameData.COL_BERRY, Color("#FFFDF8"), 16, 17)
 	care_btn.pressed.connect(func():
 		Sfx.play("ui_click")
 		GameData.requested_hub_tab = 1
 		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
 	)
-	btn_h1.add_child(care_btn)
-
-	var sk_btn := Button.new()
-	sk_btn.text = "Skills"
-	sk_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sk_btn.custom_minimum_size = Vector2(0, 52)
-	UITheme.style_button(sk_btn, GameData.COL_GOLD, GameData.COL_INK, 15, 16)
-	sk_btn.pressed.connect(func():
-		Sfx.play("ui_click")
-		GameData.requested_hub_tab = 2
-		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
-	)
-	btn_h1.add_child(sk_btn)
-
-	var btn_h2 := HBoxContainer.new()
-	btn_h2.add_theme_constant_override("separation", 8)
-	v.add_child(btn_h2)
-
-	var retry_btn := Button.new()
-	retry_btn.text = "Nochmal fahren"
-	retry_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	retry_btn.custom_minimum_size = Vector2(0, 48)
-	UITheme.style_button(retry_btn, GameData.COL_SAGE, Color("#FFFDF8"), 14, 15)
-	retry_btn.pressed.connect(func():
-		Sfx.play("ui_click")
-		get_tree().change_scene_to_file("res://scenes/race.tscn")
-	)
-	btn_h2.add_child(retry_btn)
-
-	var menu_btn := Button.new()
-	menu_btn.text = "Etappen"
-	menu_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	menu_btn.custom_minimum_size = Vector2(0, 48)
-	UITheme.style_button(menu_btn, GameData.COL_SNOW_SHADOW, GameData.COL_INK, 14, 15)
-	menu_btn.pressed.connect(func():
-		Sfx.play("ui_click")
-		GameData.requested_hub_tab = 0
-		get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
-	)
-	btn_h2.add_child(menu_btn)
+	v.add_child(care_btn)
 
 func _add_line(parent: VBoxContainer, label_txt: String, amount: int) -> void:
 	var h := HBoxContainer.new()

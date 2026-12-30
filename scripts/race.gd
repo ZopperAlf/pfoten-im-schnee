@@ -4,6 +4,7 @@ extends Control
 
 const VectorArt := preload("res://scripts/vector_art.gd")
 const UITheme := preload("res://scripts/ui_theme.gd")
+const Race3DView := preload("res://scripts/race_3d_view.gd")
 
 const VIEW_W := 540.0
 const VIEW_H := 960.0
@@ -11,10 +12,13 @@ const SLED_Y := 598.0
 const DOCK_Y := 720.0
 const ROAD_W := 240.0
 
-# Pace-Modi: 0 = Bremsen, 1 = Gleiten, 2 = Anfeuern
-const PACE_BRAKE := 0
-const PACE_CRUISE := 1
-const PACE_PUSH := 2
+# 4 aktive Fahrmodi (per Swipe in alle 4 Richtungen) + Neutral-Grundstellung!
+const PACE_NEUTRAL := 0
+const PACE_PUSH := 1   # Hoch / W / ↑  : Anfeuern (schneller, kostet Ausdauer)
+const PACE_BRAKE := 2  # Runter / S / ↓: Bremsen (sicher in Kurven, schont Ausdauer)
+const PACE_PRAISE := 3 # Links / A / ← : Loben (Laune hoch, Fähigkeiten 2x schneller)
+const PACE_WARM := 4   # Rechts / D / →: Wärmen (Kälte & Wind schützen)
+const MODE_DURATION := 2.2
 
 var stage: Dictionary
 var _segments: Array = []
@@ -53,11 +57,20 @@ var _distance: float = 0.0
 var _scroll_y: float = 0.0
 
 # Bewegung & Kurven
-var _pace: int = PACE_CRUISE
+var _pace: int = PACE_NEUTRAL
+var _mode_timer: float = 0.0
 var _speed: float = 255.0
 var _base_speed: float = 265.0
 var _stamina: float = 100.0
 var _warmth: float = 100.0
+var _mood: float = 85.0
+var _mode_fx_timer: float = 0.0
+var _halfway_done: bool = false
+var _final_stretch_done: bool = false
+var _warn_stam_cd: float = 0.0
+var _warn_warm_cd: float = 0.0
+var _warn_mood_cd: float = 0.0
+var _delayed_bark_timer: float = 0.0
 var _curve_amount: float = 0.0      # aktuell gezeichnete Krümmung (-1..+1)
 var _drift_offset: float = 0.0      # seitliches Rutschen (-95..+95)
 var _curve_slip_timer: float = 0.0
@@ -126,7 +139,7 @@ var _choice_done_segs: Dictionary = {}
 var _bonus_coins: int = 0
 var _perfect_curves: int = 0
 var _snack_used: bool = false
-var _snack_btn_rect := Rect2(376.0, 126.0, 150.0, 32.0)
+var _snack_btn_rect := Rect2(376.0, 132.0, 150.0, 28.0)
 
 # Szenen-Elemente
 var _trees: Array = []
@@ -138,16 +151,21 @@ var _bushes: Array = []
 var _paw_timer: float = 0.0
 var _breath_timer: float = 0.0
 
-# UI-Hitboxes im Canvas
+# UI-Hitboxes im Canvas (4 Richtungs-Fahrmodi: Links | Hoch | Runter | Rechts)
 var _pause_btn_rect := Rect2(16.0, 14.0, 42.0, 38.0)
 var _pace_rects: Array[Rect2] = [
-	Rect2(20.0, 736.0, 158.0, 62.0),
-	Rect2(191.0, 736.0, 158.0, 62.0),
-	Rect2(362.0, 736.0, 158.0, 62.0),
+	Rect2(14.0, 736.0, 122.0, 64.0),
+	Rect2(144.0, 736.0, 122.0, 64.0),
+	Rect2(274.0, 736.0, 122.0, 64.0),
+	Rect2(404.0, 736.0, 122.0, 64.0),
 ]
+var _pace_rect_modes: Array[int] = [PACE_PRAISE, PACE_PUSH, PACE_BRAKE, PACE_WARM]
 var _rhythm_btn_rect := Rect2(56.0, 734.0, 428.0, 66.0)
 var _skill_rects: Array[Rect2] = []
 var _pause_overlay: Control
+var _vp_container: SubViewportContainer
+var _vp: SubViewport
+var _view_3d: Node3D
 
 func _ready() -> void:
 	stage = GameData.get_stage(GameData.selected_stage_id)
@@ -162,7 +180,56 @@ func _ready() -> void:
 	_setup_rivals()
 	_setup_scenery()
 	_build_skill_layout()
+	_apply_view_mode()
 	Sfx.start_race_ambience()
+
+func _apply_view_mode() -> void:
+	var use_3d: bool = (GameData.view_mode != "2d")
+	if use_3d:
+		if not _vp_container:
+			_vp_container = SubViewportContainer.new()
+			_vp_container.position = Vector2.ZERO
+			_vp_container.size = Vector2(VIEW_W, DOCK_Y)
+			_vp_container.stretch = true
+			_vp_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_vp_container.show_behind_parent = true
+			add_child(_vp_container)
+
+			_vp = SubViewport.new()
+			_vp.size = Vector2i(int(VIEW_W), int(DOCK_Y))
+			_vp.own_world_3d = true
+			_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+			_vp_container.add_child(_vp)
+
+			_view_3d = Race3DView.new()
+			_vp.add_child(_view_3d)
+			_view_3d.call("setup", stage, _team_dogs)
+		_vp_container.visible = true
+		_sync_3d(0.016)
+	elif _vp_container:
+		_vp_container.visible = false
+
+func _sync_3d(delta: float) -> void:
+	if GameData.view_mode == "2d" or not _view_3d:
+		return
+	var seg_now: Dictionary = _segments[mini(_current_seg_idx, _segments.size() - 1)]
+	_view_3d.call("sync_state", {
+		"view_mode": GameData.view_mode,
+		"curve_amount": _curve_amount,
+		"drift_offset": _drift_offset,
+		"scroll_y": _scroll_y,
+		"anim_time": _anim_time,
+		"is_ice": bool(seg_now.get("ice", false)),
+		"is_curve": str(seg_now["type"]) == "curve",
+		"rem_dist": _total_dist - _distance,
+		"dodge_blocks": _dodge_blocks if _dodge_active else [],
+		"wind_strength": 1.2 if (str(seg_now["type"]) == "wind" or _wind_active) else float(stage["wind_strength"]),
+		"night_sight_lvl": _night_sight_lvl,
+		"plow_active": _plow_timer > 0.0,
+		"drift_active": _curve_zip_timer > 0.0,
+		"praise_active": _pace == PACE_PRAISE,
+		"warm_active": _pace == PACE_WARM,
+	}, delta)
 
 func _exit_tree() -> void:
 	Sfx.stop_race_ambience()
@@ -204,6 +271,7 @@ func _setup_team_stats() -> void:
 		_base_speed *= 1.07
 	_speed = _base_speed
 	_stamina = clampf(44.0 + _avg_energy_care * 0.56, 44.0, 100.0)
+	_mood = clampf(_avg_mood_care, 35.0, 100.0)
 	_rhythm_speed = 1.00 + float(int(stage["index"]) - 1) * 0.08
 
 func _setup_rivals() -> void:
@@ -279,6 +347,7 @@ func _process(delta: float) -> void:
 			Sfx.play_bark(_lead_id)
 			_spawn_popup("Los geht's!", VIEW_W * 0.5, 420.0, GameData.COL_BERRY)
 		_update_flakes(delta)
+		_sync_3d(delta)
 		queue_redraw()
 		return
 
@@ -290,6 +359,7 @@ func _process(delta: float) -> void:
 		_update_particles(delta)
 		_update_popups(delta)
 		_update_flakes(delta)
+		_sync_3d(delta)
 		if _finish_timer >= 1.65:
 			get_tree().change_scene_to_file("res://scenes/results.tscn")
 		queue_redraw()
@@ -316,43 +386,126 @@ func _process(delta: float) -> void:
 			Sfx.play("rhythm_warn", -4.0)
 			_spawn_popup("Gleich: Takt-Sprint!", VIEW_W * 0.5, 360.0, GameData.COL_GOLD)
 
-	# Kälte- & Wind-Effekt (mit Skill-Schutz!)
+	# Fahrmodus-Timer -> springt immer wieder automatisch auf Neutral zurück!
+	if _pace != PACE_NEUTRAL:
+		_mode_timer -= delta
+		if _mode_timer <= 0.0:
+			_mode_timer = 0.0
+			_pace = PACE_NEUTRAL
+			Sfx.play("mode_neutral", -12.0)
+
+	# Einmalige Meilenstein-Sounds (50% Halbzeit & 90% Endspurt)
+	var prog_now: float = _distance / maxf(1.0, _total_dist)
+	if not _halfway_done and prog_now >= 0.50:
+		_halfway_done = true
+		Sfx.play("milestone", -5.5, 1.0)
+		Sfx.play("bell", -7.0, 1.1)
+		_spawn_popup("Halbzeit!", VIEW_W * 0.5, 360.0, GameData.COL_GOLD)
+	elif not _final_stretch_done and prog_now >= 0.88:
+		_final_stretch_done = true
+		Sfx.play("milestone", -4.0, 1.12)
+		Sfx.play_bark(_lead_id)
+		_spawn_popup("Endspurt zum Ziel!", VIEW_W * 0.5, 355.0, GameData.COL_BERRY)
+
+	# Sanfte Warn-Sounds bei kritischen Werten (mit 12 s Cooldown)
+	_warn_stam_cd = maxf(0.0, _warn_stam_cd - delta)
+	_warn_warm_cd = maxf(0.0, _warn_warm_cd - delta)
+	_warn_mood_cd = maxf(0.0, _warn_mood_cd - delta)
+	if _delayed_bark_timer > 0.0:
+		_delayed_bark_timer -= delta
+		if _delayed_bark_timer <= 0.0:
+			Sfx.play_bark(_lead_id)
+	if _stamina < 24.0 and _warn_stam_cd <= 0.0 and _pace != PACE_BRAKE:
+		_warn_stam_cd = 12.0
+		Sfx.play("warn_low", -8.0, 1.0)
+	elif _warmth < 32.0 and _warn_warm_cd <= 0.0 and _pace != PACE_WARM:
+		_warn_warm_cd = 12.0
+		Sfx.play("warn_low", -8.0, 0.90)
+	elif _mood < 38.0 and _warn_mood_cd <= 0.0 and _pace != PACE_PRAISE:
+		_warn_mood_cd = 12.0
+		Sfx.play("warn_low", -8.0, 0.82)
+
+	# Kälte- & Wind-Effekt (mit Skill-Schutz & Wärmen-Kommando!)
 	var cold_rate := float(stage["cold_rate"])
 	var cold_resist := _avg_cold_stat * 0.14 + float(_cold_shield_lvl) * 0.36 + (0.18 if _lead_id == "koda" else 0.0)
 	if _plow_timer > 0.0:
 		cold_resist = 1.0
 	var effective_cold := maxf(0.0, cold_rate * (1.0 - minf(0.95, cold_resist)))
-	if effective_cold > 0.05:
+	if _pace == PACE_WARM:
+		effective_cold *= 0.15
+		_warmth = minf(100.0, _warmth + 8.5 * delta)
+	elif effective_cold > 0.05:
 		_warmth = maxf(0.0, _warmth - effective_cold * 4.5 * delta)
 	else:
 		_warmth = minf(100.0, _warmth + 6.0 * delta)
 
-	# Tempo & Ausdauer nach Pace-Modus berechnen
-	var speed_mult := 1.0
-	var stam_delta := 0.0
+	# Tempo, Ausdauer & Laune nach Fahrmodus berechnen
+	var speed_mult: float = 1.0
+	var stam_delta: float = -3.8
+	var mood_delta: float = -0.35
 	match _pace:
 		PACE_BRAKE:
-			speed_mult = 0.65
-			stam_delta = 0.8
-		PACE_CRUISE:
-			speed_mult = 1.0
-			stam_delta = -4.2
+			speed_mult = 0.58
+			stam_delta = 1.0
+			mood_delta = 0.4
 		PACE_PUSH:
-			speed_mult = 1.32
-			stam_delta = -15.0
+			speed_mult = 1.38
+			stam_delta = -14.5
+			mood_delta = -7.5 if _stamina < 25.0 else -1.8
+		PACE_PRAISE:
+			speed_mult = 0.90
+			stam_delta = -2.6
+			mood_delta = 9.5
+		PACE_WARM:
+			speed_mult = 0.85
+			stam_delta = -2.2
+			mood_delta = 1.2
+		_:
+			speed_mult = 1.0
+			stam_delta = -3.8
+			mood_delta = -0.35
+
+	if _warmth < 30.0 and _pace != PACE_WARM:
+		mood_delta -= 2.4
+	_mood = clampf(_mood + mood_delta * delta, 0.0, 100.0)
 
 	var stam_resist := maxf(0.55, 1.0 - (_avg_stamina_stat - 1.0) * 0.08 - (0.15 if _lead_id == "flocke" else 0.0))
 	if stam_delta < 0.0:
 		stam_delta *= stam_resist
 	_stamina = clampf(_stamina + stam_delta * delta, 0.0, 100.0)
 
+	# Kleine Feedback-Partikel für Loben & Wärmen
+	if _pace == PACE_PRAISE or _pace == PACE_WARM:
+		_mode_fx_timer -= delta
+		if _mode_fx_timer <= 0.0:
+			_mode_fx_timer = 0.24
+			var fx_x: float = _road_center_at(SLED_Y) + _drift_offset + randf_range(-28.0, 28.0)
+			var fx_col: Color = Color("#D98695", 0.90) if _pace == PACE_PRAISE else Color("#F5DCA0", 0.85)
+			_particles.append({
+				"x": fx_x,
+				"y": SLED_Y - 78.0 + randf_range(-10.0, 10.0),
+				"vx": randf_range(-12.0, 12.0),
+				"vy": -42.0,
+				"life": 0.65, "max_life": 0.65,
+				"r": 5.5 if _pace == PACE_PRAISE else 6.5,
+				"col": fx_col,
+			})
+	else:
+		_mode_fx_timer = 0.0
+
 	var target_speed := _base_speed * speed_mult
+	if _mood >= 80.0:
+		target_speed *= 1.04
+	elif _mood < 40.0:
+		target_speed *= 0.86
 	if _stamina < 20.0:
 		target_speed *= 0.64
 	if _warmth < 35.0:
 		target_speed *= 0.78
 	if (seg_type == "wind" or seg_type == "wind_hold") and _plow_timer <= 0.0:
 		var wind_pen := maxf(0.08, 0.34 - float(_storm_focus_lvl) * 0.12 - (0.12 if _lead_id == "koda" else 0.0))
+		if _pace == PACE_WARM:
+			wind_pen = maxf(0.04, wind_pen - 0.18)
 		target_speed *= (1.0 - wind_pen)
 	if bool(stage.get("night", false)):
 		if _night_sight_lvl == 0:
@@ -458,6 +611,7 @@ func _process(delta: float) -> void:
 	_update_particles(delta)
 	_update_popups(delta)
 	_update_flakes(delta)
+	_sync_3d(delta)
 
 	if _distance >= _total_dist:
 		_finish_race()
@@ -529,8 +683,13 @@ func _on_enter_segment(idx: int, seg: Dictionary) -> void:
 			Sfx.play("rhythm_start", -4.0, 1.2)
 			_spawn_popup(str(seg.get("label", "Laternen-Leuchten!")), VIEW_W * 0.5, 360.0, GameData.COL_GOLD)
 		"curve":
-			Sfx.play("lane", -7.0)
-			_spawn_popup(str(seg["label"]), VIEW_W * 0.5, 355.0, GameData.COL_BERRY)
+			var c_sev: String = str(seg.get("severity", ""))
+			if c_sev == "hairpin":
+				Sfx.play("rhythm_warn", -4.0, 0.85)
+				_spawn_popup(str(seg["label"]) + " Bremsen!", VIEW_W * 0.5, 355.0, GameData.COL_ERROR)
+			else:
+				Sfx.play("curve_whoosh", -6.5, 1.0 if c_sev == "mild" else 0.92)
+				_spawn_popup(str(seg["label"]), VIEW_W * 0.5, 355.0, GameData.COL_SAGE if c_sev == "mild" else GameData.COL_BERRY)
 		"wind":
 			Sfx.play("lane", -6.0, 0.75)
 			var wmsg := "Gegenwind!" if _storm_focus_lvl > 0 else "Eis-Sturm! (Sturmfest hilft)"
@@ -548,39 +707,46 @@ func _handle_curve_logic(delta: float, seg: Dictionary) -> void:
 	var dir := float(seg["dir"])
 	var sharp := float(seg["sharp"])
 	var is_ice := bool(seg.get("ice", false))
+	var severity: String = str(seg.get("severity", ""))
+	var is_mild: bool = (severity == "mild")
+	var is_hairpin: bool = (severity == "hairpin")
 
-	# Sichere Kurvengeschwindigkeit anhand Training, Eis-Halt & Fähigkeiten
+	# Sichere Kurvengeschwindigkeit anhand Kurventyp, Training, Eis-Halt & Fähigkeiten
 	var safe_bonus := _avg_corner_stat * 16.0 + float(_ice_grip_lvl) * (42.0 if is_ice else 18.0)
 	if _lead_id == "brezel":
 		safe_bonus += 48.0
-	var safe_speed := 192.0 + safe_bonus - sharp * 60.0 - (54.0 if (is_ice and _ice_grip_lvl == 0) else 0.0)
+	var sev_mod: float = 38.0 if is_mild else (-44.0 if is_hairpin else 0.0)
+	var safe_speed := 192.0 + safe_bonus + sev_mod - sharp * 52.0 - (54.0 if (is_ice and _ice_grip_lvl == 0) else 0.0)
 
 	var ignore_slip := (_curve_zip_timer > 0.0) or (_lucky_timer > 0.0)
 	if ignore_slip or _speed <= safe_speed or _pace == PACE_BRAKE:
-		_drift_offset = lerpf(_drift_offset, dir * 18.0, delta * 3.8)
+		_drift_offset = lerpf(_drift_offset, dir * (12.0 if is_mild else 22.0), delta * 3.8)
 		_curve_good_accum += delta
-		if _curve_good_accum >= 1.15 and not _curve_rewarded:
+		if _curve_good_accum >= (1.0 if is_mild else 1.15) and not _curve_rewarded:
 			_curve_rewarded = true
 			_perfect_curves += 1
-			var c_gain: int = _apply_coin_bonus(12)
+			var base_rew: int = 20 if is_hairpin else (10 if is_mild else 12)
+			var c_gain: int = _apply_coin_bonus(base_rew)
 			_bonus_coins += c_gain
-			_event_boost_timer = 1.1
+			_event_boost_timer = 1.4 if is_hairpin else 1.0
 			_stamina = minf(100.0, _stamina + 2.0)
-			Sfx.play("cheer_perfect", -5.0)
-			_burst(VIEW_W * 0.5, SLED_Y - 25.0, GameData.COL_GOLD, 10)
-			_spawn_popup("Perfekte Kurve! +%d" % c_gain, VIEW_W * 0.5, 420.0, GameData.COL_GOLD)
+			Sfx.play("cheer_perfect", -4.5 if is_hairpin else -5.5)
+			_burst(VIEW_W * 0.5, SLED_Y - 25.0, GameData.COL_GOLD, 14 if is_hairpin else 9)
+			var ok_lbl: String = "Perfekte Kehre! +%d" % c_gain if is_hairpin else "Perfekte Kurve! +%d" % c_gain
+			_spawn_popup(ok_lbl, VIEW_W * 0.5, 420.0, GameData.COL_GOLD)
 	else:
 		# Zu schnell in die Kurve -> nach außen rutschen!
-		var slip_power := 1.5 if (is_ice and _ice_grip_lvl == 0) else 1.0
-		_drift_offset = lerpf(_drift_offset, -dir * 78.0, delta * 2.8 * slip_power)
+		var slip_power := (1.5 if (is_ice and _ice_grip_lvl == 0) else 1.0) * (1.35 if is_hairpin else (0.75 if is_mild else 1.0))
+		_drift_offset = lerpf(_drift_offset, -dir * (92.0 if is_hairpin else 68.0), delta * 2.8 * slip_power)
 		_curve_bad_accum += delta
-		if _curve_bad_accum >= 0.52:
+		var trigger_t: float = 0.42 if is_hairpin else (0.72 if is_mild else 0.52)
+		if _curve_bad_accum >= trigger_t:
 			_curve_bad_accum = 0.0
-			_curve_slip_timer = 1.05
-			_shake = 8.5
-			_stamina = maxf(0.0, _stamina - 14.0)
-			Sfx.play("hit", -4.0)
-			var msg := "Zu schnell – Bremsen!" if (not is_ice or _ice_grip_lvl > 0) else "Glatteis-Rutscher! (Eis-Halt)"
+			_curve_slip_timer = 1.25 if is_hairpin else (0.85 if is_mild else 1.05)
+			_shake = 11.0 if is_hairpin else 7.0
+			_stamina = maxf(0.0, _stamina - (18.0 if is_hairpin else 11.0))
+			Sfx.play("hit", -3.5 if is_hairpin else -4.5)
+			var msg: String = "Haarnadel-Rutscher! Bremsen!" if is_hairpin else ("Zu schnell – Bremsen!" if (not is_ice or _ice_grip_lvl > 0) else "Glatteis-Rutscher! (Eis-Halt)")
 			_spawn_popup(msg, VIEW_W * 0.5, 420.0, GameData.COL_ERROR)
 
 func _update_rhythm_minigame(delta: float) -> void:
@@ -708,7 +874,7 @@ func _update_wind_hold(delta: float) -> void:
 func _nudge_wind(dir: float) -> void:
 	_wind_vel += dir * 1.55
 	_wind_needle = clampf(_wind_needle + dir * 0.20, -1.0, 1.0)
-	Sfx.play("ui_click", -8.0, 0.92 if dir < 0.0 else 1.12)
+	Sfx.play("wind_nudge", -6.5, 0.92 if dir < 0.0 else 1.12)
 
 func _finish_wind_hold() -> void:
 	if _wind_total_t > 1.0 and (_wind_good_t / _wind_total_t) >= 0.55:
@@ -771,9 +937,10 @@ func _update_buffs(delta: float) -> void:
 	_lucky_timer = maxf(0.0, _lucky_timer - delta)
 	_curve_zip_timer = maxf(0.0, _curve_zip_timer - delta)
 	_event_boost_timer = maxf(0.0, _event_boost_timer - delta)
+	var cd_speed: float = 2.0 if _pace == PACE_PRAISE else 1.0
 	for i in range(_skill_cd.size()):
 		if _skill_cd[i] > 0.0:
-			_skill_cd[i] = maxf(0.0, _skill_cd[i] - delta)
+			_skill_cd[i] = maxf(0.0, _skill_cd[i] - delta * cd_speed)
 		if _skill_flash[i] > 0.0:
 			_skill_flash[i] = maxf(0.0, _skill_flash[i] - delta * 2.5)
 
@@ -859,81 +1026,166 @@ func _open_choice_modal(ctype: String, seg: Dictionary) -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_choice_overlay.add_child(center)
 
-	var card := UITheme.make_card(GameData.COL_CARD, 24, GameData.COL_GOLD, 3, 22, 20)
-	card.custom_minimum_size = Vector2(390, 0)
+	var card := UITheme.make_card(GameData.COL_CARD, 24, GameData.COL_GOLD, 3, 20, 18)
+	card.custom_minimum_size = Vector2(476, 0)
 	center.add_child(card)
 
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 12)
 	card.add_child(v)
 
+	# Aktueller Team-Status oben für klare Entscheidung!
+	var status_lbl := UITheme.make_label(
+		"Aktuell:  Ausdauer %d%%  ·  Wärme %d%%  ·  Laune %d%%" % [int(round(_stamina)), int(round(_warmth)), int(round(_mood))],
+		14,
+		GameData.COL_PINE,
+		HORIZONTAL_ALIGNMENT_CENTER
+	)
+	status_lbl.add_theme_stylebox_override("normal", UITheme.make_box(Color("#EFEBE1"), 12, GameData.COL_SNOW_DEEP, 1, 10, 6))
+
 	if ctype == "fork":
 		var risk_skill: String = str(seg.get("risk_skill", "ice_grip"))
-		var has_skill := GameData.get_skill_level(risk_skill) > 0
-		var sk_name: String = GameData.get_team_skill(risk_skill)["name"]
-		v.add_child(UITheme.make_label("Weggabelung!", 22, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_CENTER))
-		v.add_child(UITheme.make_label("Welchen Weg soll dein Rudel nehmen?", 13, GameData.COL_INK_SOFT, HORIZONTAL_ALIGNMENT_CENTER))
+		var has_skill: bool = GameData.get_skill_level(risk_skill) > 0
+		var sk_name: String = str(GameData.get_team_skill(risk_skill)["name"])
+		var safe_coins: int = _apply_coin_bonus(10)
+		var risk_coins_ok: int = _apply_coin_bonus(22)
+		var risk_coins_gamble: int = _apply_coin_bonus(26)
+		# Echte Erfolgschance ohne Skill (steigt leicht mit Kurven-Halt / Kälte-Training!)
+		var relevant_stat: float = _avg_corner_stat if risk_skill == "ice_grip" else _avg_cold_stat
+		var chance_pct: int = clampi(int(round(45.0 + relevant_stat * 6.0)), 45, 72)
 
-		var b_safe := Button.new()
-		b_safe.text = "%s\n(+Ausdauer & +12 Münzen)" % str(seg["safe_label"])
-		b_safe.custom_minimum_size = Vector2(0, 62)
-		UITheme.style_button(b_safe, GameData.COL_SAGE, Color("#FFFDF8"), 16, 14)
-		b_safe.pressed.connect(func():
-			Sfx.play("treat")
-			_stamina = minf(100.0, _stamina + 10.0)
-			var gain_s: int = _apply_coin_bonus(12)
-			_bonus_coins += gain_s
-			_close_choice_modal("Sicherer Weg! +%d" % gain_s)
-		)
-		v.add_child(b_safe)
+		v.add_child(UITheme.make_label("Weggabelung!", 24, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_CENTER))
+		v.add_child(status_lbl)
 
-		var b_risk := Button.new()
-		var tag := "Bereit!" if has_skill else "Empfohlen: %s" % sk_name
-		b_risk.text = "%s\n(%s)" % [str(seg["risk_label"]), tag]
-		b_risk.custom_minimum_size = Vector2(0, 62)
-		UITheme.style_button(b_risk, GameData.COL_BERRY if has_skill else GameData.COL_GOLD, Color("#FFFDF8") if has_skill else GameData.COL_INK, 16, 14)
-		b_risk.pressed.connect(func():
-			if has_skill:
-				Sfx.play("cheer_perfect")
-				_distance += 650.0
-				_event_boost_timer = 2.0
-				var gain_r: int = _apply_coin_bonus(22)
-				_bonus_coins += gain_r
-				_close_choice_modal("Mega-Abkürzung! +%d" % gain_r)
-			else:
-				Sfx.play("hit")
-				_curve_slip_timer = 1.6
-				_stamina = maxf(0.0, _stamina - 15.0)
-				_close_choice_modal("Ohne %s ausgerutscht!" % sk_name)
+		_add_choice_option_card(
+			v,
+			str(seg["safe_label"]),
+			"Sicherer Umweg",
+			GameData.COL_SAGE,
+			"Strecke/Zeit: +350 m länger (langsamer)",
+			"Werte: +12 Ausdauer · +%d Münzen" % safe_coins,
+			"Sicher wählen",
+			GameData.COL_SAGE,
+			Color("#FFFDF8"),
+			func():
+				Sfx.play("treat")
+				_distance = maxf(0.0, _distance - 350.0)
+				_stamina = minf(100.0, _stamina + 12.0)
+				_bonus_coins += safe_coins
+				_close_choice_modal("Sicherer Umweg! +%d" % safe_coins)
 		)
-		v.add_child(b_risk)
+
+		if has_skill:
+			_add_choice_option_card(
+				v,
+				str(seg["risk_label"]),
+				"Skill %s: 100%%" % sk_name,
+				GameData.COL_BERRY,
+				"Strecke/Zeit: +550 m Vorsprung · 1,8 s Turbo!",
+				"Preis: -14 Ausdauer · -10 Wärme · +%d M" % risk_coins_ok,
+				"Abkürzung nehmen!",
+				GameData.COL_BERRY,
+				Color("#FFFDF8"),
+				func():
+					Sfx.play("cheer_perfect")
+					_distance += 550.0
+					_event_boost_timer = 1.8
+					_stamina = maxf(0.0, _stamina - 14.0)
+					_warmth = maxf(0.0, _warmth - 10.0)
+					_bonus_coins += risk_coins_ok
+					_close_choice_modal("Abkürzung! +%d" % risk_coins_ok)
+			)
+		else:
+			_add_choice_option_card(
+				v,
+				str(seg["risk_label"]),
+				"Chance: %d%% (Skill fehlt)" % chance_pct,
+				GameData.COL_GOLD,
+				"Erfolg: +550 m · Turbo · +%d M · -10 Ausd." % risk_coins_gamble,
+				"Pech: 1,6 s Rutscher · -16 Ausdauer · 0 M",
+				"Risiko eingehen (%d%%)" % chance_pct,
+				GameData.COL_GOLD,
+				GameData.COL_INK,
+				func():
+					if randi() % 100 < chance_pct:
+						Sfx.play("cheer_perfect")
+						_distance += 550.0
+						_event_boost_timer = 1.8
+						_stamina = maxf(0.0, _stamina - 10.0)
+						_bonus_coins += risk_coins_gamble
+						_close_choice_modal("Geschafft! +%d" % risk_coins_gamble)
+					else:
+						Sfx.play("hit")
+						_curve_slip_timer = 1.6
+						_stamina = maxf(0.0, _stamina - 16.0)
+						_close_choice_modal("Ausgerutscht! (%s fehlt)" % sk_name)
+			)
 	else:
-		v.add_child(UITheme.make_label("Rast-Checkpunkt: %s" % str(seg.get("label", "Rast")), 21, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_CENTER))
-		v.add_child(UITheme.make_label("Kurzer Stopp – was braucht dein Team jetzt?", 13, GameData.COL_INK_SOFT, HORIZONTAL_ALIGNMENT_CENTER))
+		v.add_child(UITheme.make_label("Rast-Checkpunkt: %s" % str(seg.get("label", "Rast")), 22, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_CENTER))
+		v.add_child(status_lbl)
 
-		var b_rest := Button.new()
-		b_rest.text = "Kurze Verschnaufpause\n(+14 Ausdauer & +22 Wärme)"
-		b_rest.custom_minimum_size = Vector2(0, 62)
-		UITheme.style_button(b_rest, GameData.COL_SAGE, Color("#FFFDF8"), 16, 14)
-		b_rest.pressed.connect(func():
-			Sfx.play("treat")
-			_stamina = minf(100.0, _stamina + 14.0)
-			_warmth = minf(100.0, _warmth + 22.0)
-			_close_choice_modal("Kurz verschnauft!")
+		_add_choice_option_card(
+			v,
+			"Kurze Verschnaufpause",
+			"Zeit gegen Erholung",
+			GameData.COL_SAGE,
+			"Preis: +2,0 s Pause (Zeitverlust)",
+			"Vorteil: +18 Ausdauer · +24 Wärme",
+			"Pause machen (+2,0 s)",
+			GameData.COL_SAGE,
+			Color("#FFFDF8"),
+			func():
+				Sfx.play("treat")
+				_time_elapsed += 2.0
+				_stamina = minf(100.0, _stamina + 18.0)
+				_warmth = minf(100.0, _warmth + 24.0)
+				_close_choice_modal("Kurz verschnauft!")
 		)
-		v.add_child(b_rest)
 
-		var b_hype := Button.new()
-		b_hype.text = "Team anheizen\n(Großer Turbo + Fähigkeiten laden)"
-		b_hype.custom_minimum_size = Vector2(0, 62)
-		UITheme.style_button(b_hype, GameData.COL_BERRY, Color("#FFFDF8"), 16, 14)
-		b_hype.pressed.connect(func():
-			Sfx.play("skill")
-			_event_boost_timer = 3.2
-			_charge_skills(4.0)
-			_close_choice_modal("Voller Schwung!")
+		_add_choice_option_card(
+			v,
+			"Durchfahren & anheizen",
+			"Ausdauer gegen Tempo",
+			GameData.COL_BERRY,
+			"Vorteil: 0 s Pause · 2,8 s Turbo-Schub!",
+			"Preis: -12 Ausdauer · Fähigk. +3,5 s",
+			"Anheizen! (-12 Ausd.)",
+			GameData.COL_BERRY,
+			Color("#FFFDF8"),
+			func():
+				Sfx.play("skill")
+				_event_boost_timer = 2.8
+				_stamina = maxf(0.0, _stamina - 12.0)
+				_charge_skills(3.5)
+				_close_choice_modal("Voller Schwung!")
 		)
-		v.add_child(b_hype)
+
+func _add_choice_option_card(parent: VBoxContainer, title: String, badge_txt: String, border_col: Color, time_line: String, stat_line: String, btn_txt: String, btn_bg: Color, btn_tc: Color, on_pick: Callable) -> void:
+	var oc := UITheme.make_card(Color("#FAF7F0"), 16, border_col, 2, 14, 12)
+	parent.add_child(oc)
+	var ov := VBoxContainer.new()
+	ov.add_theme_constant_override("separation", 6)
+	oc.add_child(ov)
+
+	var hdr := HBoxContainer.new()
+	hdr.add_theme_constant_override("separation", 8)
+	ov.add_child(hdr)
+	var tl := UITheme.make_label(title, 17, GameData.COL_PINE)
+	tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hdr.add_child(tl)
+	var badge := UITheme.make_label(badge_txt, 11, Color("#FFFDF8"), HORIZONTAL_ALIGNMENT_CENTER)
+	badge.add_theme_stylebox_override("normal", UITheme.make_box(border_col, 8, Color(0, 0, 0, 0), 0, 8, 3))
+	hdr.add_child(badge)
+
+	ov.add_child(UITheme.make_label(time_line, 14, GameData.COL_INK, HORIZONTAL_ALIGNMENT_LEFT, true))
+	ov.add_child(UITheme.make_label(stat_line, 14, GameData.COL_BERRY if stat_line.contains("-") else GameData.COL_SAGE, HORIZONTAL_ALIGNMENT_LEFT, true))
+
+	var b := Button.new()
+	b.text = btn_txt
+	b.custom_minimum_size = Vector2(0, 46)
+	UITheme.style_button(b, btn_bg, btn_tc, 13, 16)
+	b.pressed.connect(on_pick)
+	ov.add_child(b)
 
 func _close_choice_modal(popup_msg: String) -> void:
 	if _choice_overlay:
@@ -1023,49 +1275,69 @@ func _try_use_snack() -> void:
 	GameData.save_game()
 	_snack_used = true
 	_stamina = minf(100.0, _stamina + 18.0)
-	Sfx.play("feed", -4.0)
+	Sfx.play("snack_crunch", -4.5)
+	Sfx.play("feed", -5.5)
 	_burst(VIEW_W * 0.5, SLED_Y - 40.0, GameData.COL_GOLD, 8)
 	_spawn_popup("Mini-Snack! +18 Ausdauer", VIEW_W * 0.5, 420.0, GameData.COL_GOLD)
 
-func _step_pace(delta_step: int) -> void:
-	var next_pace := clampi(_pace + delta_step, PACE_BRAKE, PACE_PUSH)
-	if next_pace == _pace:
+func _set_mode(mode: int) -> void:
+	if not _running or _finished or _paused or _choice_active:
 		return
-	_pace = next_pace
-	if _pace == PACE_BRAKE:
-		Sfx.play("brake", -6.0, 0.96)
-	else:
-		Sfx.play("ui_click", -7.0, 0.84 + float(_pace) * 0.18)
-	var names := ["Bremsen", "Gleiten", "Anfeuern!"]
-	var cols := [Color("#6FA3AE"), GameData.COL_SAGE, GameData.COL_BERRY]
-	_spawn_popup(names[_pace], VIEW_W * 0.5, SLED_Y - 115.0, cols[_pace])
+	_pace = mode
+	_mode_timer = MODE_DURATION
+	match mode:
+		PACE_BRAKE:
+			Sfx.play("cmd_brake", -4.5, 0.96)
+			_spawn_popup("Bremsen!", VIEW_W * 0.5, SLED_Y - 115.0, Color("#6FA3AE"))
+		PACE_PUSH:
+			Sfx.play("cmd_push", -4.5, 1.0)
+			_delayed_bark_timer = 0.24
+			_spawn_popup("Anfeuern!", VIEW_W * 0.5, SLED_Y - 115.0, GameData.COL_BERRY)
+		PACE_PRAISE:
+			Sfx.play("cmd_praise", -5.0, 1.04)
+			_spawn_popup("Loben! Laune & Fähigk. x2", VIEW_W * 0.5, SLED_Y - 115.0, Color("#C97A8F"))
+		PACE_WARM:
+			Sfx.play("cmd_warm", -5.0, 0.88)
+			_spawn_popup("Wärmen! Schutz & Wärme+", VIEW_W * 0.5, SLED_Y - 115.0, GameData.COL_GOLD)
 
 func _step_dodge(dir: int) -> void:
 	var nxt: int = clampi(_dodge_lane + dir, 0, 2)
 	if nxt != _dodge_lane:
 		_dodge_lane = nxt
-		Sfx.play("lane", -8.0, 1.0 + float(dir) * 0.08)
+		Sfx.play("ice_step", -6.0, 0.96 if dir < 0 else 1.10)
+	else:
+		Sfx.play("swipe_ui", -10.0, 0.85)
 
 func _input(event: InputEvent) -> void:
 	if _paused or _choice_active:
 		return
 
-	if event.is_action_pressed("lane_left"):
-		if _dodge_active: _step_dodge(-1)
-		elif _wind_active: _nudge_wind(-1.0)
-		else: _step_pace(-1)
-	elif event.is_action_pressed("lane_right"):
-		if _dodge_active: _step_dodge(1)
-		elif _wind_active: _nudge_wind(1.0)
-		else: _step_pace(1)
-	elif event.is_action_pressed("cheer"):
-		if _rhythm_active:
-			_try_rhythm_hit()
-		elif _lantern_active and not _lanterns.is_empty():
-			var lp0: Vector2 = _lanterns[0]["pos"]
-			_try_tap_lantern(lp0)
-		else:
-			_step_pace(1 if _pace < PACE_PUSH else -1)
+	if event is InputEventKey and event.pressed and not event.echo:
+		var kc: int = event.keycode
+		if kc == KEY_UP or kc == KEY_W:
+			if _rhythm_active: _try_rhythm_hit()
+			else: _set_mode(PACE_PUSH)
+			return
+		elif kc == KEY_DOWN or kc == KEY_S:
+			_set_mode(PACE_BRAKE)
+			return
+		elif kc == KEY_LEFT or kc == KEY_A:
+			if _dodge_active: _step_dodge(-1)
+			elif _wind_active: _nudge_wind(-1.0)
+			else: _set_mode(PACE_PRAISE)
+			return
+		elif kc == KEY_RIGHT or kc == KEY_D:
+			if _dodge_active: _step_dodge(1)
+			elif _wind_active: _nudge_wind(1.0)
+			else: _set_mode(PACE_WARM)
+			return
+		elif kc == KEY_SPACE:
+			if _rhythm_active: _try_rhythm_hit()
+			elif _lantern_active and not _lanterns.is_empty():
+				var lp0: Vector2 = _lanterns[0]["pos"]
+				_try_tap_lantern(lp0)
+			else: _set_mode(PACE_PUSH)
+			return
 	elif event.is_action_pressed("skill_1"):
 		_activate_skill(0)
 	elif event.is_action_pressed("skill_2"):
@@ -1088,8 +1360,11 @@ func _input(event: InputEvent) -> void:
 				if _skill_rects[i].has_point(pos):
 					_activate_skill(i)
 					return
-			if _lantern_active and _try_tap_lantern(pos):
-				return
+			if _lantern_active:
+				if _try_tap_lantern(pos):
+					return
+				elif pos.y > 160.0 and pos.y < DOCK_Y:
+					Sfx.play("lantern_miss", -11.0)
 			if _dodge_active:
 				if _dodge_btn_left.has_point(pos):
 					_step_dodge(-1)
@@ -1110,12 +1385,7 @@ func _input(event: InputEvent) -> void:
 			if not _rhythm_active and not _dodge_active and not _wind_active:
 				for i in range(_pace_rects.size()):
 					if _pace_rects[i].has_point(pos):
-						if _pace != i:
-							_pace = i
-							if _pace == PACE_BRAKE:
-								Sfx.play("brake", -6.0, 0.96)
-							else:
-								Sfx.play("ui_click", -7.0, 0.84 + float(i) * 0.18)
+						_set_mode(_pace_rect_modes[i])
 						return
 			if pos.y > 106.0 and pos.y < DOCK_Y:
 				_dragging = true
@@ -1127,14 +1397,19 @@ func _input(event: InputEvent) -> void:
 			_dragging = false
 	elif event is InputEventMouseMotion and _dragging and not _drag_used:
 		var dx: float = event.position.x - _drag_start.x
-		if absf(dx) >= 28.0:
-			var step_dir: int = 1 if dx > 0.0 else -1
-			if _dodge_active:
-				_step_dodge(step_dir)
-			elif _wind_active:
-				_nudge_wind(float(step_dir))
+		var dy: float = event.position.y - _drag_start.y
+		if maxf(absf(dx), absf(dy)) >= 28.0:
+			if absf(dx) >= absf(dy):
+				var step_dir: int = 1 if dx > 0.0 else -1
+				if _dodge_active:
+					_step_dodge(step_dir)
+				elif _wind_active:
+					_nudge_wind(float(step_dir))
+				else:
+					_set_mode(PACE_WARM if step_dir > 0 else PACE_PRAISE)
 			else:
-				_step_pace(step_dir)
+				if not _dodge_active and not _wind_active:
+					_set_mode(PACE_PUSH if dy < 0.0 else PACE_BRAKE)
 			_drag_used = true
 
 func _toggle_pause() -> void:
@@ -1176,6 +1451,18 @@ func _show_pause_overlay() -> void:
 	resume_b.pressed.connect(_toggle_pause)
 	v.add_child(resume_b)
 
+	var view_b := Button.new()
+	view_b.text = "Ansicht: " + GameData.get_view_mode_label()
+	view_b.custom_minimum_size = Vector2(0, 44)
+	UITheme.style_button(view_b, GameData.COL_GOLD_LIGHT, GameData.COL_INK, 16, 15, GameData.COL_GOLD, 2)
+	view_b.pressed.connect(func():
+		GameData.cycle_view_mode()
+		_apply_view_mode()
+		Sfx.play("ui_click")
+		_show_pause_overlay()
+	)
+	v.add_child(view_b)
+
 	var restart_b := Button.new()
 	restart_b.text = "Neu starten"
 	restart_b.custom_minimum_size = Vector2(0, 44)
@@ -1210,80 +1497,82 @@ func _draw() -> void:
 	var bg_edge: Color = stage["bg_edge"]
 	var seg: Dictionary = _segments[mini(_current_seg_idx, _segments.size() - 1)]
 	var is_ice_seg := bool(seg.get("ice", false))
+	var use_3d: bool = (GameData.view_mode != "2d")
 
-	# Schnee-Hintergrund
-	draw_rect(Rect2(-20, -20, VIEW_W + 40, DOCK_Y + 40), bg_snow)
+	if not use_3d:
+		# Schnee-Hintergrund
+		draw_rect(Rect2(-20, -20, VIEW_W + 40, DOCK_Y + 40), bg_snow)
 
-	# Einzigartige Atmosphäre pro Etappe
-	if bool(stage.get("night", false)):
-		VectorArt.draw_starfield(self, VIEW_W, DOCK_Y, _anim_time)
-	if bool(stage.get("aurora", false)):
-		VectorArt.draw_aurora_ribbons(self, VIEW_W, _anim_time)
-	elif str(stage["id"]) == "tannenwald":
-		VectorArt.draw_sun_rays(self, VIEW_W, DOCK_Y, _anim_time)
-	elif str(stage["id"]) == "eissee":
-		VectorArt.draw_ice_crystals(self, VIEW_W, DOCK_Y, _anim_time)
+		# Einzigartige Atmosphäre pro Etappe
+		if bool(stage.get("night", false)):
+			VectorArt.draw_starfield(self, VIEW_W, DOCK_Y, _anim_time)
+		if bool(stage.get("aurora", false)):
+			VectorArt.draw_aurora_ribbons(self, VIEW_W, _anim_time)
+		elif str(stage["id"]) == "tannenwald":
+			VectorArt.draw_sun_rays(self, VIEW_W, DOCK_Y, _anim_time)
+		elif str(stage["id"]) == "eissee":
+			VectorArt.draw_ice_crystals(self, VIEW_W, DOCK_Y, _anim_time)
 
-	# Geschwungene 1-Spur-Strecke zeichnen
-	var strips := 24
-	var strip_h := DOCK_Y / float(strips)
-	for i in range(strips):
-		var y0 := float(i) * strip_h
-		var y1 := y0 + strip_h + 2.0
-		var c0 := _road_center_at(y0)
-		var c1 := _road_center_at(y1)
-		var hw := ROAD_W * 0.5
-		var edge_pts := PackedVector2Array([
-			Vector2(c0 - hw - 10, y0), Vector2(c0 + hw + 10, y0),
-			Vector2(c1 + hw + 10, y1), Vector2(c1 - hw - 10, y1),
-		])
-		draw_colored_polygon(edge_pts, bg_edge)
-		var road_col := Color("#C3E1E6") if is_ice_seg else bg_track
-		var road_pts := PackedVector2Array([
-			Vector2(c0 - hw, y0), Vector2(c0 + hw, y0),
-			Vector2(c1 + hw, y1), Vector2(c1 - hw, y1),
-		])
-		draw_colored_polygon(road_pts, road_col)
+		# Geschwungene 1-Spur-Strecke zeichnen
+		var strips := 24
+		var strip_h := DOCK_Y / float(strips)
+		for i in range(strips):
+			var y0 := float(i) * strip_h
+			var y1 := y0 + strip_h + 2.0
+			var c0 := _road_center_at(y0)
+			var c1 := _road_center_at(y1)
+			var hw := ROAD_W * 0.5
+			var edge_pts := PackedVector2Array([
+				Vector2(c0 - hw - 10, y0), Vector2(c0 + hw + 10, y0),
+				Vector2(c1 + hw + 10, y1), Vector2(c1 - hw - 10, y1),
+			])
+			draw_colored_polygon(edge_pts, bg_edge)
+			var road_col := Color("#C3E1E6") if is_ice_seg else bg_track
+			var road_pts := PackedVector2Array([
+				Vector2(c0 - hw, y0), Vector2(c0 + hw, y0),
+				Vector2(c1 + hw, y1), Vector2(c1 - hw, y1),
+			])
+			draw_colored_polygon(road_pts, road_col)
 
-	# Mittel-Spuren / Schlittenkufen-Linien
-	var dash_off := fmod(_scroll_y, 68.0)
-	var dy := -68.0 + dash_off
-	while dy < DOCK_Y:
-		var c := _road_center_at(dy)
-		var c2 := _road_center_at(dy + 30.0)
-		var line_col := Color("#EBF8FA", 0.75) if is_ice_seg else Color("#D5CCBC", 0.85)
-		draw_line(Vector2(c - 18.0, dy), Vector2(c2 - 18.0, dy + 30.0), line_col, 3.0, true)
-		draw_line(Vector2(c + 18.0, dy), Vector2(c2 + 18.0, dy + 30.0), line_col, 3.0, true)
-		dy += 68.0
+		# Mittel-Spuren / Schlittenkufen-Linien
+		var dash_off := fmod(_scroll_y, 68.0)
+		var dy := -68.0 + dash_off
+		while dy < DOCK_Y:
+			var c := _road_center_at(dy)
+			var c2 := _road_center_at(dy + 30.0)
+			var line_col := Color("#EBF8FA", 0.75) if is_ice_seg else Color("#D5CCBC", 0.85)
+			draw_line(Vector2(c - 18.0, dy), Vector2(c2 - 18.0, dy + 30.0), line_col, 3.0, true)
+			draw_line(Vector2(c + 18.0, dy), Vector2(c2 + 18.0, dy + 30.0), line_col, 3.0, true)
+			dy += 68.0
 
-	# Pfotenabdrücke im Schnee
-	for pw in _pawprints:
-		VectorArt.draw_pawprint(self, Vector2(float(pw["x"]), float(pw["y"])), float(pw["a"]))
+		# Pfotenabdrücke im Schnee
+		for pw in _pawprints:
+			VectorArt.draw_pawprint(self, Vector2(float(pw["x"]), float(pw["y"])), float(pw["a"]))
 
-	# Ziel-Bogen wenn wir nahe am Ziel sind
-	var rem_d := _total_dist - _distance
-	if rem_d < 780.0:
-		var fin_y := SLED_Y - rem_d
-		VectorArt.draw_finish_arch(self, _road_center_at(fin_y), fin_y, ROAD_W, _anim_time)
+		# Ziel-Bogen wenn wir nahe am Ziel sind
+		var rem_d := _total_dist - _distance
+		if rem_d < 780.0:
+			var fin_y := SLED_Y - rem_d
+			VectorArt.draw_finish_arch(self, _road_center_at(fin_y), fin_y, ROAD_W, _anim_time)
 
-	# Kurven-Wimpel-Pfosten bei Kurven
-	if str(seg["type"]) == "curve":
-		var py := -50.0 + fmod(_scroll_y, 120.0)
-		while py < DOCK_Y:
-			var pc := _road_center_at(py)
-			VectorArt.draw_curve_post(self, Vector2(pc - ROAD_W * 0.5 - 12.0, py), is_ice_seg, _anim_time)
-			VectorArt.draw_curve_post(self, Vector2(pc + ROAD_W * 0.5 + 12.0, py + 48.0), is_ice_seg, _anim_time)
-			py += 120.0
+		# Kurven-Wimpel-Pfosten bei Kurven
+		if str(seg["type"]) == "curve":
+			var py := -50.0 + fmod(_scroll_y, 120.0)
+			while py < DOCK_Y:
+				var pc := _road_center_at(py)
+				VectorArt.draw_curve_post(self, Vector2(pc - ROAD_W * 0.5 - 12.0, py), is_ice_seg, _anim_time)
+				VectorArt.draw_curve_post(self, Vector2(pc + ROAD_W * 0.5 + 12.0, py + 48.0), is_ice_seg, _anim_time)
+				py += 120.0
 
-	# Büsche & Bäume entlang der kurvigen Strecke
-	for b in _bushes:
-		var by := float(b["y"])
-		var bx := _road_center_at(by) + float(b["off"])
-		VectorArt.draw_snow_bush(self, Vector2(bx, by), float(b["r"]), stage["tree_color"])
-	for tr in _trees:
-		var ty := float(tr["y"])
-		var tx := _road_center_at(ty) + float(tr["off"])
-		VectorArt.draw_pine_tree(self, Vector2(tx, ty), float(tr["r"]), stage["tree_color"], stage["tree_dark"])
+		# Büsche & Bäume entlang der kurvigen Strecke
+		for b in _bushes:
+			var by := float(b["y"])
+			var bx := _road_center_at(by) + float(b["off"])
+			VectorArt.draw_snow_bush(self, Vector2(bx, by), float(b["r"]), stage["tree_color"])
+		for tr in _trees:
+			var ty := float(tr["y"])
+			var tx := _road_center_at(ty) + float(tr["off"])
+			VectorArt.draw_pine_tree(self, Vector2(tx, ty), float(tr["r"]), stage["tree_color"], stage["tree_dark"])
 
 	# Vorschau-Schild für nächste Kurve ODER nächsten Takt-Sprint (mit Vorab-Sound!)
 	var next_idx := _current_seg_idx + 1
@@ -1292,37 +1581,38 @@ func _draw() -> void:
 		var nseg: Dictionary = _segments[next_idx]
 		var ntype: String = str(nseg["type"])
 		if ntype == "curve":
-			VectorArt.draw_curve_sign(self, Vector2(VIEW_W * 0.5, 168.0), int(nseg["dir"]), float(nseg["sharp"]), 0.5 + 0.5 * sin(_anim_time * 9.0))
+			VectorArt.draw_curve_sign(self, Vector2(VIEW_W * 0.5, 194.0), int(nseg["dir"]), float(nseg["sharp"]), 0.5 + 0.5 * sin(_anim_time * 9.0), str(nseg.get("severity", "")))
 		elif ntype == "rhythm":
 			var pulse_w := 0.5 + 0.5 * sin(_anim_time * 10.0)
 			var br_w := Rect2(VIEW_W * 0.5 - 115.0, 144.0, 230.0, 40.0)
 			VectorArt.draw_round_box(self, br_w, 16.0, Color(0.85, 0.64, 0.25, 0.82 + 0.16 * pulse_w), Color("#FFFDF8"), 3)
 			draw_string(ThemeDB.fallback_font, Vector2(br_w.position.x, br_w.position.y + 26.0), "Gleich: Takt-Sprint!", HORIZONTAL_ALIGNMENT_CENTER, br_w.size.x, 16, GameData.COL_INK)
 	elif str(seg["type"]) == "curve":
-		VectorArt.draw_curve_sign(self, Vector2(VIEW_W * 0.5, 168.0), int(seg["dir"]), float(seg["sharp"]), 0.5 + 0.5 * sin(_anim_time * 9.0))
+		VectorArt.draw_curve_sign(self, Vector2(VIEW_W * 0.5, 194.0), int(seg["dir"]), float(seg["sharp"]), 0.5 + 0.5 * sin(_anim_time * 9.0), str(seg.get("severity", "")))
 
-	# Laternen-Kegel auf Nacht-Etappe (wächst mit Nacht-Blick Lv.1 -> Lv.2!)
-	if bool(stage.get("night", false)):
-		var cone_w: float = 220.0 if _night_sight_lvl >= 2 else (170.0 if _night_sight_lvl >= 1 else 95.0)
-		var cone_h: float = 460.0 if _night_sight_lvl >= 2 else (390.0 if _night_sight_lvl >= 1 else 210.0)
-		var sx := _road_center_at(SLED_Y) + _drift_offset
-		draw_colored_polygon(PackedVector2Array([
-			Vector2(sx - 18.0, SLED_Y - 20.0),
-			Vector2(sx + 18.0, SLED_Y - 20.0),
-			Vector2(sx + cone_w + _curve_amount * 70.0, SLED_Y - cone_h),
-			Vector2(sx - cone_w + _curve_amount * 70.0, SLED_Y - cone_h),
-		]), Color("#F5DCA0", 0.24 if _night_sight_lvl >= 2 else (0.20 if _night_sight_lvl >= 1 else 0.14)))
+	if not use_3d:
+		# Laternen-Kegel auf Nacht-Etappe (wächst mit Nacht-Blick Lv.1 -> Lv.2!)
+		if bool(stage.get("night", false)):
+			var cone_w: float = 220.0 if _night_sight_lvl >= 2 else (170.0 if _night_sight_lvl >= 1 else 95.0)
+			var cone_h: float = 460.0 if _night_sight_lvl >= 2 else (390.0 if _night_sight_lvl >= 1 else 210.0)
+			var sx := _road_center_at(SLED_Y) + _drift_offset
+			draw_colored_polygon(PackedVector2Array([
+				Vector2(sx - 18.0, SLED_Y - 20.0),
+				Vector2(sx + 18.0, SLED_Y - 20.0),
+				Vector2(sx + cone_w + _curve_amount * 70.0, SLED_Y - cone_h),
+				Vector2(sx - cone_w + _curve_amount * 70.0, SLED_Y - cone_h),
+			]), Color("#F5DCA0", 0.24 if _night_sight_lvl >= 2 else (0.20 if _night_sight_lvl >= 1 else 0.14)))
 
-	# Team & Schlitten
-	_draw_player_team()
+		# Team & Schlitten
+		_draw_player_team()
 
-	# Eisschollen im Slalom-Minispiel zeichnen
-	if _dodge_active:
-		for blk in _dodge_blocks:
-			var by: float = float(blk["y"])
-			var bx: float = _road_center_at(by) + (float(int(blk["lane"])) - 1.0) * 74.0
-			VectorArt.draw_round_box(self, Rect2(bx - 27.0, by - 22.0, 54.0, 44.0), 12.0, Color("#B8DCE2"), Color("#6FA3AE"), 3)
-			draw_line(Vector2(bx - 16.0, by + 10.0), Vector2(bx + 14.0, by - 12.0), Color("#FFFFFF", 0.85), 4.0, true)
+		# Eisschollen im Slalom-Minispiel zeichnen
+		if _dodge_active:
+			for blk in _dodge_blocks:
+				var by: float = float(blk["y"])
+				var bx: float = _road_center_at(by) + (float(int(blk["lane"])) - 1.0) * 74.0
+				VectorArt.draw_round_box(self, Rect2(bx - 27.0, by - 22.0, 54.0, 44.0), 12.0, Color("#B8DCE2"), Color("#6FA3AE"), 3)
+				draw_line(Vector2(bx - 16.0, by + 10.0), Vector2(bx + 14.0, by - 12.0), Color("#FFFFFF", 0.85), 4.0, true)
 
 	# Leuchtende Laternen im Nacht-Minispiel
 	if _lantern_active:
@@ -1336,11 +1626,12 @@ func _draw() -> void:
 			VectorArt.draw_round_box(self, Rect2(lp.x - 14.0, lp.y - 18.0, 28.0, 36.0), 8.0, GameData.COL_GOLD, Color("#8B5E3C"), 2)
 			draw_circle(lp, 7.0, Color("#FFF7DF"))
 
-	# Wind-Streifen & Flocken
+	# Wind-Streifen & (in 2D) Flocken
 	if float(stage["wind_strength"]) > 0.4 or str(seg["type"]) == "wind":
 		VectorArt.draw_wind_streaks(self, VIEW_W, DOCK_Y, _anim_time, 1.2 if str(seg["type"]) == "wind" else float(stage["wind_strength"]))
-	for f in _flakes:
-		draw_circle(Vector2(f["x"], f["y"]), float(f["r"]), Color("#FFFFFF", 0.65))
+	if not use_3d:
+		for f in _flakes:
+			draw_circle(Vector2(f["x"], f["y"]), float(f["r"]), Color("#FFFFFF", 0.65))
 
 	# Partikel
 	for p in _particles:
@@ -1375,21 +1666,22 @@ func _draw_player_team() -> void:
 	var base_scale := 0.94 if n <= 2 else (0.86 if n == 3 else 0.78)
 	var tilt := clampf(_curve_amount * 0.65 - _drift_offset * 0.01, -1.0, 1.0)
 
+	var spread: float = 0.68 if _pace == PACE_WARM else 1.0
 	var dog_pos: Array[Vector2] = []
 	if n == 1:
 		dog_pos.append(Vector2(sled_x + _curve_amount * 8.0, SLED_Y - 72.0))
 	elif n == 2:
-		dog_pos.append(Vector2(sled_x - 24.0 + _curve_amount * 8.0, SLED_Y - 70.0))
-		dog_pos.append(Vector2(sled_x + 24.0 + _curve_amount * 8.0, SLED_Y - 70.0))
+		dog_pos.append(Vector2(sled_x - 24.0 * spread + _curve_amount * 8.0, SLED_Y - 70.0))
+		dog_pos.append(Vector2(sled_x + 24.0 * spread + _curve_amount * 8.0, SLED_Y - 70.0))
 	elif n == 3:
 		dog_pos.append(Vector2(sled_x + _curve_amount * 14.0, SLED_Y - 106.0))
-		dog_pos.append(Vector2(sled_x - 26.0 + _curve_amount * 6.0, SLED_Y - 60.0))
-		dog_pos.append(Vector2(sled_x + 26.0 + _curve_amount * 6.0, SLED_Y - 60.0))
+		dog_pos.append(Vector2(sled_x - 26.0 * spread + _curve_amount * 6.0, SLED_Y - 60.0))
+		dog_pos.append(Vector2(sled_x + 26.0 * spread + _curve_amount * 6.0, SLED_Y - 60.0))
 	else:
-		dog_pos.append(Vector2(sled_x - 24.0 + _curve_amount * 14.0, SLED_Y - 104.0))
-		dog_pos.append(Vector2(sled_x + 24.0 + _curve_amount * 14.0, SLED_Y - 104.0))
-		dog_pos.append(Vector2(sled_x - 26.0 + _curve_amount * 6.0, SLED_Y - 58.0))
-		dog_pos.append(Vector2(sled_x + 26.0 + _curve_amount * 6.0, SLED_Y - 58.0))
+		dog_pos.append(Vector2(sled_x - 24.0 * spread + _curve_amount * 14.0, SLED_Y - 104.0))
+		dog_pos.append(Vector2(sled_x + 24.0 * spread + _curve_amount * 14.0, SLED_Y - 104.0))
+		dog_pos.append(Vector2(sled_x - 26.0 * spread + _curve_amount * 6.0, SLED_Y - 58.0))
+		dog_pos.append(Vector2(sled_x + 26.0 * spread + _curve_amount * 6.0, SLED_Y - 58.0))
 
 	for dp in dog_pos:
 		draw_line(Vector2(sled_x, SLED_Y - 26.0), dp + Vector2(0.0, 6.0), Color("#8B5E3C", 0.78), 2.4, true)
@@ -1397,11 +1689,15 @@ func _draw_player_team() -> void:
 		VectorArt.draw_dog_topdown(self, dog_pos[i], _team_dogs[i], scarf_col, run_phase + float(i) * 1.4, base_scale)
 	VectorArt.draw_sled_topdown(self, Vector2(sled_x, SLED_Y), GameData.get_sled_style(), GameData.get_musher_style(), tilt, run_phase, 0.96)
 
-	# Aktive Aura um das Gespann bei Koda (Kraft-Zug) oder Brezel (Kurven-Flitzer)
+	# Aktive Aura um das Gespann bei Koda (Kraft-Zug), Brezel (Kurven-Flitzer), Wärmen oder Loben
 	if _plow_timer > 0.0:
 		draw_arc(Vector2(sled_x, SLED_Y - 40.0), 64.0, PI, TAU, 24, GameData.COL_SAGE, 5.0, true)
 	if _curve_zip_timer > 0.0:
 		draw_arc(Vector2(sled_x, SLED_Y - 30.0), 58.0, 0.0, TAU, 28, GameData.COL_GOLD, 3.0, true)
+	if _pace == PACE_WARM:
+		draw_arc(Vector2(sled_x, SLED_Y - 48.0), 56.0, 0.0, TAU, 28, Color("#F5DCA0", 0.85), 4.0, true)
+	elif _pace == PACE_PRAISE:
+		draw_arc(Vector2(sled_x, SLED_Y - 48.0), 58.0, 0.0, TAU, 28, Color("#D98695", 0.85), 4.0, true)
 
 	if _sprint_timer > 0.0 or _event_boost_timer > 0.0 or _pace == PACE_PUSH:
 		for k in range(3):
@@ -1410,8 +1706,8 @@ func _draw_player_team() -> void:
 			draw_line(Vector2(lx, ly), Vector2(lx, ly + 20.0), Color("#D9A441", 0.62), 3.0, true)
 
 func _draw_top_hud(font: Font, seg: Dictionary) -> void:
-	# Klar strukturiertes 3-Reihen-HUD
-	VectorArt.draw_round_box(self, Rect2(8, 8, VIEW_W - 16, 112), 18.0, Color("#FFFDF8", 0.94), GameData.COL_SNOW_DEEP, 2)
+	# Klar strukturiertes 3-Reihen-HUD (mit Ausdauer, Wärme & Laune)
+	VectorArt.draw_round_box(self, Rect2(8, 8, VIEW_W - 16, 118), 18.0, Color("#FFFDF8", 0.94), GameData.COL_SNOW_DEEP, 2)
 
 	# Reihe 1: Pause | Platz | Zeit | Münzen
 	VectorArt.draw_round_box(self, _pause_btn_rect, 11.0, GameData.COL_SNOW_SHADOW)
@@ -1444,33 +1740,39 @@ func _draw_top_hud(font: Font, seg: Dictionary) -> void:
 	draw_circle(Vector2(bar_x + bar_w * my_prog, bar_y + 5.0), 3.0, Color("#FFFDF8"))
 	draw_string(font, Vector2(472, 76), "%d%%" % int(round(my_prog * 100.0)), HORIZONTAL_ALIGNMENT_RIGHT, 48.0, 13, GameData.COL_INK_SOFT)
 
-	# Reihe 3: Abschnitt | Ausdauer | Wärme
-	VectorArt.draw_round_box(self, Rect2(20, 86, 170, 26), 11.0, Color("#F4E9EC"))
-	draw_string(font, Vector2(28, 104), str(seg.get("label", "Weggabelung")), HORIZONTAL_ALIGNMENT_LEFT, 154.0, 13, GameData.COL_BERRY)
+	# Reihe 3: 3 gleichbreite Statusleisten (Ausdauer | Wärme | Laune)
+	var col_w: float = 158.0
+	var cols := [
+		["Ausdauer", _stamina, GameData.COL_SAGE if _stamina >= 35.0 else GameData.COL_ERROR, 20.0],
+		["Wärme", _warmth, GameData.COL_GOLD if _warmth >= 40.0 else Color("#6FA3AE"), 191.0],
+		["Laune", _mood, Color("#C97A8F") if _mood >= 45.0 else GameData.COL_ERROR, 362.0],
+	]
+	for cl in cols:
+		var cx: float = float(cl[3])
+		var cv: float = float(cl[1])
+		draw_string(font, Vector2(cx, 97), str(cl[0]), HORIZONTAL_ALIGNMENT_LEFT, 95.0, 13, GameData.COL_INK_SOFT)
+		draw_string(font, Vector2(cx + 96.0, 97), "%d%%" % int(round(cv)), HORIZONTAL_ALIGNMENT_RIGHT, 62.0, 12, GameData.COL_PINE)
+		VectorArt.draw_round_box(self, Rect2(cx, 102, col_w, 12), 6.0, GameData.COL_SNOW_SHADOW)
+		VectorArt.draw_round_box(self, Rect2(cx, 102, maxf(6.0, col_w * (cv / 100.0)), 12), 6.0, cl[2])
 
-	draw_string(font, Vector2(198, 104), "Ausdauer", HORIZONTAL_ALIGNMENT_LEFT, 68.0, 13, GameData.COL_INK_SOFT)
-	VectorArt.draw_round_box(self, Rect2(268, 93, 98, 12), 6.0, GameData.COL_SNOW_SHADOW)
-	VectorArt.draw_round_box(self, Rect2(268, 93, maxf(6.0, 98.0 * (_stamina / 100.0)), 12), 6.0, GameData.COL_SAGE if _stamina >= 35.0 else GameData.COL_ERROR)
+	# Abschnitts-Pill + aktive Buff-Pills direkt unter dem HUD
+	VectorArt.draw_round_box(self, Rect2(14, 132, 148, 28), 14.0, Color("#F4E9EC", 0.96), GameData.COL_SNOW_DEEP, 1)
+	draw_string(font, Vector2(20, 151), str(seg.get("label", "Weggabelung")), HORIZONTAL_ALIGNMENT_CENTER, 136.0, 12, GameData.COL_BERRY)
 
-	draw_string(font, Vector2(376, 104), "Wärme", HORIZONTAL_ALIGNMENT_LEFT, 54.0, 13, GameData.COL_INK_SOFT)
-	VectorArt.draw_round_box(self, Rect2(430, 93, 92, 12), 6.0, GameData.COL_SNOW_SHADOW)
-	VectorArt.draw_round_box(self, Rect2(430, 93, maxf(6.0, 92.0 * (_warmth / 100.0)), 12), 6.0, GameData.COL_GOLD if _warmth >= 40.0 else Color("#6FA3AE"))
-
-	# Aktive Buff-Pills direkt unter dem HUD (sofort sichtbar!)
 	var buffs: Array = []
 	if _sprint_timer > 0.0: buffs.append(["Sprint %.1fs" % _sprint_timer, Color("#88B4C4")])
 	if _plow_timer > 0.0: buffs.append(["Pflug %.1fs" % _plow_timer, GameData.COL_PINE])
 	if _rhythm_buff_timer > 0.0: buffs.append(["Takt+ %.1fs" % _rhythm_buff_timer, GameData.COL_GOLD])
 	if _lucky_timer > 0.0: buffs.append(["Glück x2 %.1fs" % _lucky_timer, GameData.COL_BERRY])
 	if _curve_zip_timer > 0.0: buffs.append(["Drift %.1fs" % _curve_zip_timer, GameData.COL_WOOD])
-	var bx := 14.0
+	var bx := 168.0
 	for b in buffs:
-		var bw := 112.0
-		if bx + bw > _snack_btn_rect.position.x - 6.0:
+		var bw := 98.0
+		if bx + bw > _snack_btn_rect.position.x - 4.0:
 			break
-		VectorArt.draw_round_box(self, Rect2(bx, 126, bw, 28), 14.0, b[1], Color("#FFFDF8"), 1)
-		draw_string(font, Vector2(bx, 145), str(b[0]), HORIZONTAL_ALIGNMENT_CENTER, bw, 13, Color("#FFFDF8"))
-		bx += bw + 6.0
+		VectorArt.draw_round_box(self, Rect2(bx, 132, bw, 28), 14.0, b[1], Color("#FFFDF8"), 1)
+		draw_string(font, Vector2(bx, 151), str(b[0]), HORIZONTAL_ALIGNMENT_CENTER, bw, 12, Color("#FFFDF8"))
+		bx += bw + 5.0
 
 	# Einmaliger Mini-Snack für Ausdauer (1x pro Rennen mit Münzen!)
 	var can_snack: bool = (not _snack_used) and GameData.coins >= 15
@@ -1478,7 +1780,7 @@ func _draw_top_hud(font: Font, seg: Dictionary) -> void:
 	var s_tc: Color = GameData.COL_INK if can_snack else Color("#EFECE6")
 	var s_txt: String = "Snack 15M (+18)" if not _snack_used else "Snack leer (0/1)"
 	VectorArt.draw_round_box(self, _snack_btn_rect, 14.0, s_bg, Color("#FFFDF8"), 2 if can_snack else 1)
-	draw_string(font, Vector2(_snack_btn_rect.position.x, _snack_btn_rect.position.y + 21.0), s_txt, HORIZONTAL_ALIGNMENT_CENTER, _snack_btn_rect.size.x, 13, s_tc)
+	draw_string(font, Vector2(_snack_btn_rect.position.x, _snack_btn_rect.position.y + 19.0), s_txt, HORIZONTAL_ALIGNMENT_CENTER, _snack_btn_rect.size.x, 12, s_tc)
 
 func _draw_bottom_dock(font: Font) -> void:
 	VectorArt.draw_round_box(self, Rect2(0, DOCK_Y, VIEW_W, VIEW_H - DOCK_Y), 0.0, Color("#2F453B"))
@@ -1538,21 +1840,32 @@ func _draw_bottom_dock(font: Font) -> void:
 		VectorArt.draw_round_box(self, _rhythm_btn_rect, 20.0, Color("#4C4332"), GameData.COL_GOLD, 3)
 		draw_string(font, Vector2(_rhythm_btn_rect.position.x, _rhythm_btn_rect.position.y + 40.0), "LATERNEN ANTIPPEN! (%d angezündet)" % _lantern_lit_count, HORIZONTAL_ALIGNMENT_CENTER, _rhythm_btn_rect.size.x, 17, GameData.COL_GOLD_LIGHT)
 	else:
-		# 3 taktische Tempo-Buttons: Bremsen | Gleiten | Anfeuern
-		var labels := ["Bremsen\n[<- / Swipe]", "Gleiten\n[Mitte]", "Anfeuern\n[-> / Swipe]"]
-		var active_cols := [Color("#6FA3AE"), GameData.COL_SAGE, GameData.COL_BERRY]
-		for i in range(3):
+		# 4 Swipe-Fahrmodi: Loben | Anfeuern | Bremsen | Wärmen (mit Rückkehr-Timer zu Neutral!)
+		var labels := ["<- Loben\nLaune & Fähigk.", "Anfeuern\n[Hoch] Tempo", "Bremsen\n[Runter] Kurve", "Wärmen ->\nKälte & Wind"]
+		var active_cols := [Color("#C97A8F"), Color("#C86D4A"), Color("#6FA3AE"), GameData.COL_GOLD]
+		var active_tcs := [Color("#FFFDF8"), Color("#FFFDF8"), Color("#FFFDF8"), GameData.COL_INK]
+		for i in range(4):
 			var br: Rect2 = _pace_rects[i]
-			var act := (_pace == i)
+			var mode_id: int = _pace_rect_modes[i]
+			var act: bool = (_pace == mode_id)
+			var tc_top: Color = active_tcs[i] if act else Color("#FFFDF8")
+			var tc_sub: Color = active_tcs[i] if act else Color("#E9EFEA")
 			VectorArt.draw_round_box(
-				self, br, 16.0,
+				self, br, 14.0,
 				active_cols[i] if act else Color("#3E564B"),
 				Color("#FFFDF8") if act else Color("#5C786B"),
 				3 if act else 1
 			)
 			var lines: PackedStringArray = str(labels[i]).split("\n")
-			draw_string(font, Vector2(br.position.x, br.position.y + 29.0), lines[0], HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 18, Color("#FFFDF8"))
-			draw_string(font, Vector2(br.position.x, br.position.y + 49.0), lines[1], HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, Color("#E9EFEA"))
+			draw_string(font, Vector2(br.position.x, br.position.y + 26.0), lines[0], HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 15, tc_top)
+			draw_string(font, Vector2(br.position.x, br.position.y + 45.0), lines[1], HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 11, tc_sub)
+			if act:
+				var tf: float = clampf(_mode_timer / MODE_DURATION, 0.0, 1.0)
+				VectorArt.draw_round_box(self, Rect2(br.position.x + 12.0, br.position.y + 52.0, (br.size.x - 24.0) * tf, 5.0), 2.5, Color("#FFFDF8") if i == 3 else GameData.COL_GOLD_LIGHT)
+		if _pace == PACE_NEUTRAL:
+			draw_string(font, Vector2(0.0, 813.0), "Modus: Neutral (Swipe: <- Loben | Hoch | Runter | Wärmen ->)", HORIZONTAL_ALIGNMENT_CENTER, VIEW_W, 11, Color("#C6D3CC"))
+		else:
+			draw_string(font, Vector2(0.0, 813.0), "Zurück auf Neutral in %.1f s" % _mode_timer, HORIZONTAL_ALIGNMENT_CENTER, VIEW_W, 11, GameData.COL_GOLD_LIGHT)
 
 	# Hunde-Fähigkeits-Buttons (2..4)
 	var scarf_col: Color = GameData.get_scarf_style()["color"]

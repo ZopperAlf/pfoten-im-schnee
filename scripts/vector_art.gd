@@ -460,22 +460,53 @@ static func draw_medal(ci: CanvasItem, center: Vector2, radius: float, tier: int
 	ci.draw_circle(center, radius * 0.78, inner)
 	draw_paw(ci, center, radius * 0.44, outer)
 
-static func draw_curve_sign(ci: CanvasItem, center: Vector2, dir: int, sharp: float, pulse: float) -> void:
-	var bg := Color("#D9A441") if sharp >= 0.8 else Color("#9E425D")
-	draw_round_box(ci, Rect2(center.x - 28.0, center.y - 24.0, 56.0, 48.0), 12.0, Color(bg.r, bg.g, bg.b, 0.86 + 0.14 * pulse), Color("#FFFDF8"), 3)
+static func draw_curve_sign(ci: CanvasItem, center: Vector2, dir: int, sharp: float, pulse: float, severity: String = "") -> void:
+	var is_hairpin: bool = (severity == "hairpin") or (severity == "" and sharp >= 0.95)
+	var is_mild: bool = (severity == "mild") or (severity == "" and sharp < 0.6)
+	var bg: Color = Color("#B83B48") if is_hairpin else (Color("#6F8F7D") if is_mild else Color("#D9A441"))
+	var bw: float = 118.0 if is_hairpin else 92.0
+	var bh: float = 68.0 if is_hairpin else 58.0
+	draw_round_box(
+		ci,
+		Rect2(center.x - bw * 0.5, center.y - bh * 0.5, bw, bh),
+		14.0,
+		Color(bg.r, bg.g, bg.b, 0.88 + 0.12 * pulse),
+		Color("#FFFDF8"),
+		4 if is_hairpin else 3
+	)
 	var d := float(dir)
-	var pts := PackedVector2Array([
-		center + Vector2(-d * 10.0, 14.0),
-		center + Vector2(-d * 10.0, 0.0),
-		center + Vector2(d * 8.0, -8.0),
-	])
-	ci.draw_polyline(pts, Color("#FFFDF8"), 5.0, true)
-	var tip := center + Vector2(d * 14.0, -8.0)
-	ci.draw_colored_polygon(PackedVector2Array([
-		tip,
-		center + Vector2(d * 2.0, -16.0),
-		center + Vector2(d * 2.0, 0.0),
-	]), Color("#FFFDF8"))
+	var ac := center + Vector2(0.0, -7.0)
+	if is_hairpin:
+		# Doppel-Pfeil / Haarnadel-Zeichen
+		var u_pts := PackedVector2Array([
+			ac + Vector2(-d * 18.0, 12.0),
+			ac + Vector2(-d * 18.0, -6.0),
+			ac + Vector2(d * 12.0, -10.0),
+			ac + Vector2(d * 12.0, 8.0),
+		])
+		ci.draw_polyline(u_pts, Color("#FFFDF8"), 5.5, true)
+		var tip_h := ac + Vector2(d * 12.0, 15.0)
+		ci.draw_colored_polygon(PackedVector2Array([
+			tip_h,
+			ac + Vector2(d * 3.0, 3.0),
+			ac + Vector2(d * 21.0, 3.0),
+		]), Color("#FFFDF8"))
+	else:
+		# Sanfter Kurvenpfeil
+		var pts := PackedVector2Array([
+			ac + Vector2(-d * 12.0, 12.0),
+			ac + Vector2(-d * 8.0, -2.0),
+			ac + Vector2(d * 10.0, -10.0),
+		])
+		ci.draw_polyline(pts, Color("#FFFDF8"), 5.0, true)
+		var tip := ac + Vector2(d * 16.0, -10.0)
+		ci.draw_colored_polygon(PackedVector2Array([
+			tip,
+			ac + Vector2(d * 4.0, -18.0),
+			ac + Vector2(d * 4.0, -2.0),
+		]), Color("#FFFDF8"))
+	var lbl_txt: String = "Scharf!" if is_hairpin else ("Leicht" if is_mild else "Kurve")
+	ci.draw_string(ThemeDB.fallback_font, Vector2(center.x - bw * 0.5, center.y + bh * 0.5 - 7.0), lbl_txt, HORIZONTAL_ALIGNMENT_CENTER, bw, 13, Color("#FFFDF8"))
 
 static func draw_wind_streaks(ci: CanvasItem, view_w: float, max_y: float, time_sec: float, strength: float) -> void:
 	var count := int(round(9.0 * strength))

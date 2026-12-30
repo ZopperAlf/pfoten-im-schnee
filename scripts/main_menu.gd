@@ -3,10 +3,14 @@ extends Control
 
 const UITheme := preload("res://scripts/ui_theme.gd")
 const Widgets := preload("res://scripts/widgets.gd")
+const Hero3DBanner := preload("res://scripts/hero_3d_banner.gd")
 
 var _current_tab: int = 0
 var _coin_label: Label
 var _mute_btn: Button
+var _hero_holder: Control
+var _hero_3d: Control
+var _hero_2d: Control
 var _tab_buttons: Array[Button] = []
 var _content_box: VBoxContainer
 var _scroll: ScrollContainer
@@ -75,10 +79,11 @@ func _build_ui() -> void:
 	)
 	top_bar.add_child(_mute_btn)
 
-	# --- ANIMIERTE TEAM-VORSCHAU ---
-	var hero := Widgets.TeamHeroPreview.new()
-	hero.custom_minimum_size = Vector2(0, 162)
-	root_v.add_child(hero)
+	# --- ANIMIERTE TEAM-VORSCHAU (3D Hero-Banner oder 2D-Stil) ---
+	_hero_holder = Control.new()
+	_hero_holder.custom_minimum_size = Vector2(0, 186)
+	root_v.add_child(_hero_holder)
+	_sync_hero_banner()
 
 	# --- 4 TABS ---
 	var tab_h := HBoxContainer.new()
@@ -124,10 +129,33 @@ func _show_toast(msg: String) -> void:
 	_toast_label.visible = true
 	_toast_timer = 2.2
 
+func _sync_hero_banner() -> void:
+	if not _hero_holder:
+		return
+	var use_3d: bool = (GameData.view_mode != "2d")
+	if use_3d:
+		if not _hero_3d:
+			_hero_3d = Hero3DBanner.new()
+			_hero_3d.set_anchors_preset(Control.PRESET_FULL_RECT)
+			_hero_holder.add_child(_hero_3d)
+		_hero_3d.visible = true
+		_hero_3d.call("refresh_team")
+		if _hero_2d:
+			_hero_2d.visible = false
+	else:
+		if not _hero_2d:
+			_hero_2d = Widgets.TeamHeroPreview.new()
+			_hero_2d.set_anchors_preset(Control.PRESET_FULL_RECT)
+			_hero_holder.add_child(_hero_2d)
+		_hero_2d.visible = true
+		if _hero_3d:
+			_hero_3d.visible = false
+
 func _refresh_header() -> void:
 	_coin_label.text = str(GameData.coins)
 	_mute_btn.text = "Optionen"
 	UITheme.style_button(_mute_btn, GameData.COL_CARD, GameData.COL_PINE, 14, 13, GameData.COL_SAGE_LIGHT, 2)
+	_sync_hero_banner()
 
 func _open_options_modal() -> void:
 	if _profile_overlay:
@@ -177,6 +205,18 @@ func _open_options_modal() -> void:
 		_open_options_modal()
 	)
 	v.add_child(music_b)
+
+	var view_b := Button.new()
+	view_b.text = "Ansicht: " + GameData.get_view_mode_label()
+	view_b.custom_minimum_size = Vector2(0, 44)
+	UITheme.style_button(view_b, GameData.COL_GOLD_LIGHT, GameData.COL_INK, 14, 15, GameData.COL_GOLD, 2)
+	view_b.pressed.connect(func():
+		GameData.cycle_view_mode()
+		_sync_hero_banner()
+		Sfx.play("ui_click")
+		_open_options_modal()
+	)
+	v.add_child(view_b)
 
 	var save_b := Button.new()
 	save_b.text = "Speichern"
@@ -308,7 +348,7 @@ func _open_guide_modal() -> void:
 	v.add_child(UITheme.make_label("Anleitung – Pfoten im Schnee", 20, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_CENTER))
 
 	var sections := [
-		["Tempo & Kurven", "Wische links/rechts (oder A/D, Pfeiltasten) zwischen Bremsen, Gleiten und Anfeuern. In Kurven rechtzeitig bremsen bringt den Bonus 'Perfekte Kurve!'."],
+		["4 Rudel-Kommandos", "Wische hoch (Anfeuern: Tempo), runter (Bremsen: sicher in Kurven), links (Loben: Laune & Fähigkeiten 2x schneller) oder rechts (Wärmen: Kälte- & Windschutz) – oder Pfeiltasten/WASD. Nach 2,2 s springt das Team automatisch zurück auf Neutral!"],
 		["Takt-Sprint", "Vor jedem Takt-Sprint erklingt ein Doppel-Glöckchen. Tippe (oder Leertaste) im goldenen Bereich auf den Takt: tick - tick - DING!"],
 		["Spätere Minispiele", "Eissee: Eisschollen-Slalom (links/rechts ausweichen). Pass: Böen-Balance (Zeiger in der Mitte halten). Nachtrennen: Laternen antippen, bevor sie erlöschen!"],
 		["Pflege & Energie", "Füttern hebt Futter & Laune, Bürsten hebt Laune & Bindung. Ein Nickerchen (15 M) ist nur 1x pro Hund zwischen Rennen möglich (+20% Energie) – für volle Erholung müssen Hunde auf der Bank ruhen!"],
@@ -371,6 +411,40 @@ func _rebuild_tab(keep_scroll: bool = false) -> void:
 func _restore_scroll(val: int) -> void:
 	_scroll.scroll_vertical = val
 
+func _add_team_totals_strip(parent: VBoxContainer) -> void:
+	var power: int = GameData.get_team_total_power()
+	var bond_pct: int = int(round(GameData.get_team_avg_bond_speed_bonus() * 100.0))
+	parent.add_child(UITheme.make_label(
+		"Gesamtwerte des Gespanns: %d Pkt.  (Bindungs-Tempo +%d%%)" % [power, bond_pct],
+		12,
+		GameData.COL_PINE,
+		HORIZONTAL_ALIGNMENT_LEFT,
+		true
+	))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 5)
+	parent.add_child(row)
+	var defs := [
+		["speed", "Tempo", GameData.COL_BERRY],
+		["stamina", "Ausdauer", GameData.COL_SAGE],
+		["corner", "Kurve", GameData.COL_GOLD],
+		["cold", "Kälte", Color("#6FA3AE")],
+	]
+	for d in defs:
+		var sk: String = str(d[0])
+		var sum_v: int = GameData.get_team_sum_stat(sk)
+		var avg_v: float = GameData.get_team_avg_stat(sk)
+		var col: Color = d[2]
+		var box := PanelContainer.new()
+		box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		box.add_theme_stylebox_override("panel", UITheme.make_box(Color("#FAF7F0"), 10, col, 1, 6, 4))
+		var bv := VBoxContainer.new()
+		bv.add_theme_constant_override("separation", 0)
+		box.add_child(bv)
+		bv.add_child(UITheme.make_label(str(d[1]), 11, col, HORIZONTAL_ALIGNMENT_CENTER))
+		bv.add_child(UITheme.make_label("%d  (Ø%.1f)" % [sum_v, avg_v], 12, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_CENTER))
+		row.add_child(box)
+
 # ---------------- TAB 1: ETAPPEN ----------------
 func _build_stages_tab() -> void:
 	# Kurze Team-Status-Übersicht
@@ -386,6 +460,7 @@ func _build_stages_tab() -> void:
 	status_card.add_child(sv)
 	sv.add_child(UITheme.make_label("Leithund: %s  (%s)" % [lead["name"], lead["lead_bonus"]], 14, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_LEFT, true))
 	sv.add_child(UITheme.make_label("Team: Energie %d%% · Futter %d%% · Laune %d%%" % [avg_e, avg_h, avg_m], 13, GameData.COL_INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, true))
+	_add_team_totals_strip(sv)
 
 	if avg_e < 45 or avg_h < 40:
 		sv.add_child(UITheme.make_label("Hinweis: Hunde müde/hungrig – schau in 'Rudel' vorbei!", 13, GameData.COL_BERRY, HORIZONTAL_ALIGNMENT_LEFT, true))
@@ -462,14 +537,23 @@ func _build_team_tab() -> void:
 	var slot_card := UITheme.make_card(Color("#EFEBE1"), 16, GameData.COL_SAGE_LIGHT, 2, 12, 8)
 	_content_box.add_child(slot_card)
 
+	var slot_outer := VBoxContainer.new()
+	slot_outer.add_theme_constant_override("separation", 6)
+	slot_card.add_child(slot_outer)
+
 	var slot_row := HBoxContainer.new()
 	slot_row.add_theme_constant_override("separation", 8)
-	slot_card.add_child(slot_row)
+	slot_outer.add_child(slot_row)
 
 	var slot_info := VBoxContainer.new()
 	slot_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slot_row.add_child(slot_info)
 	slot_info.add_child(UITheme.make_label("Gespann: %d / %d (Ruhende Hunde erholen sich!)" % [GameData.active_team.size(), GameData.max_team_size], 14, GameData.COL_PINE, HORIZONTAL_ALIGNMENT_LEFT, true))
+
+	var totals_v := VBoxContainer.new()
+	totals_v.add_theme_constant_override("separation", 4)
+	slot_outer.add_child(totals_v)
+	_add_team_totals_strip(totals_v)
 
 	if GameData.max_team_size < 4:
 		var cost := GameData.get_next_slot_cost()

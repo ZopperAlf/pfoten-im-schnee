@@ -31,8 +31,8 @@ class MedalBadge extends Control:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	func _draw() -> void:
-		var c := Vector2(size.x * 0.5, size.y * 0.58)
-		var r := minf(size.x, size.y) * 0.34
+		var c := Vector2(size.x * 0.5, size.y * 0.63)
+		var r := minf(size.x, size.y) * 0.30
 		VectorArt.draw_medal(self, c, r, tier)
 
 class CoinIcon extends Control:

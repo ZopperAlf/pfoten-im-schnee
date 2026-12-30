@@ -203,6 +203,44 @@ func _build_sounds() -> void:
 		{"f": 987.77, "d": 0.075, "w": "triangle", "a": 0.34},
 		{"f": 1318.5, "d": 0.26, "w": "sine", "a": 0.36},
 	])
+	# --- Erweiterte Aktions-, Wisch- & Renn-SFX ---
+	_streams["cmd_push"] = _make_sweep(340.0, 920.0, 0.14, 0.34)
+	_streams["cmd_brake"] = _make_noise_whoosh(0.24, 0.36)
+	_streams["cmd_praise"] = _make_tones([
+		{"f": 523.25, "d": 0.06, "w": "sine", "a": 0.30},
+		{"f": 659.25, "d": 0.06, "w": "sine", "a": 0.32},
+		{"f": 783.99, "d": 0.12, "w": "sine", "a": 0.30},
+	])
+	_streams["cmd_warm"] = _make_noise_whoosh(0.22, 0.24)
+	_streams["mode_neutral"] = _make_tones([
+		{"f": 420.0, "d": 0.04, "w": "sine", "a": 0.16},
+		{"f": 340.0, "d": 0.06, "w": "sine", "a": 0.14},
+	])
+	_streams["swipe_ui"] = _make_noise_whoosh(0.06, 0.15)
+	_streams["ice_step"] = _make_sweep(1150.0, 680.0, 0.10, 0.24)
+	_streams["wind_nudge"] = _make_noise_whoosh(0.11, 0.28)
+	_streams["curve_whoosh"] = _make_noise_whoosh(0.28, 0.20)
+	_streams["milestone"] = _make_chord([523.25, 659.25, 783.99, 1046.5, 1318.5], 0.36, 0.14)
+	_streams["warn_low"] = _make_tones([
+		{"f": 392.0, "d": 0.08, "w": "triangle", "a": 0.24},
+		{"f": 329.63, "d": 0.12, "w": "triangle", "a": 0.22},
+	])
+	_streams["lantern_miss"] = _make_noise_whoosh(0.08, 0.12)
+	_streams["snack_crunch"] = _make_noise_whoosh(0.10, 0.32)
+
+	# Eigene realistische / KI-generierte Audiodateien in res://assets/sfx/<name>.(wav|ogg|mp3)
+	# überschreiben automatisch den jeweiligen prozeduralen Fallback-Sound!
+	_load_custom_sfx_overrides()
+
+func _load_custom_sfx_overrides() -> void:
+	for sound_name in _streams.keys():
+		for ext in ["ogg", "wav", "mp3"]:
+			var path: String = "res://assets/sfx/%s.%s" % [str(sound_name), ext]
+			if ResourceLoader.exists(path):
+				var res: Resource = load(path)
+				if res is AudioStream:
+					_streams[sound_name] = res
+					break
 
 func _pack_samples(samples: PackedFloat32Array, loop: bool = false) -> AudioStreamWAV:
 	var byte_data := PackedByteArray()
